@@ -13,14 +13,14 @@
 
 > ## ⚠️ 两条必须先看的前提
 >
-> **① 请使用上游最新版客户端：[BadGhost520/ESurfingClient-CVersion](https://github.com/BadGhost520/ESurfingClient-CVersion) 的 `v2.3.1-r5` 或更新版本。**
-> 新版已内置单调钟 `Watchdog` 线程与 6 阶快速自愈、动态 ZSM 算法密钥池、302 自动学习认证地址，**本项目的可靠性完全建立在这个基础之上**。用 v2.1.5 等旧版会出现本项目所有守护策略都不生效、且无法按本文档排障的情况。
+> **① 请使用上游最新版客户端：[BadGhost520/ESurfingClient-CVersion](https://github.com/BadGhost520/ESurfingClient-CVersion) 的 `v2.3.2-r1` 或更新版本。**
+> 新版已内置单调钟 `Watchdog` 线程与 6 阶快速自愈、动态 ZSM 算法密钥池、302 自动学习认证地址、`probe_hosts` 固定 IP 并发探测，并临时排除了异常的 `121` 认证服务器。**本项目的可靠性完全建立在这个基础之上**。用 v2.1.5 等旧版会出现本项目所有守护策略都不生效、且无法按本文档排障的情况。
 >
 > **② 本项目仓库里的两个"守护脚本"默认都不要用，也不要用旧教程里的定时任务。**
 > - `esurfing-renew.sh` — **不要挂 cron**。它每次执行都会 `ifdown wan` 主动断网，曾在真实环境造成 **2 小时** 断网（详见 [FAQ Q6](#q6)）。仅在你**确认**所在线路存在租期到期踢线时手动执行一次。
 > - `esurfing-watchdog.sh` — **不要挂 cron**。新版客户端已自带自愈，外部高频杀进程会打断原生退避，并可能触发机房 `35 分钟` 防频控休眠。
 >
-> **本项目真正的价值是**：TTL/HopLimit=64 伪装、NTP 劫持、UPnP/LLTD 隐身、MT7621 硬件加速避坑、DNS 死锁修复，以及这些排障经验。**守护全靠客户端自身 + procd，不需要额外脚本。**
+> **本项目真正的价值是**：TTL/HopLimit=128（匹配 Windows 认证通道）伪装、关闭软/硬件流加速杜绝 `flowtable` TTL 穿透与 MT7621 PPE 崩溃、WAN DHCP 主机名与 53 端口隐身、NTP 劫持、UPnP/LLTD 隐身、DNS 死锁修复，以及这些排障经验。**守护全靠客户端自身 + procd，不需要额外脚本。**
 
 ---
 
@@ -42,11 +42,11 @@
   - **守护交给客户端自身，不装任何第三方脚本**：v2.2.1+ / v2.3.1+ 已内置单调钟 `Watchdog` 线程与 6 阶快速自愈，`procd` 负责进程监管。仓库里的 `esurfing-watchdog.sh` 与 `esurfing-renew.sh` **均不推荐使用，也不要挂 cron**——前者会被视为高频强杀而打断原生自愈、可能触发机房 35 分钟防频控休眠；后者每次执行都会主动断网（详见 FAQ Q6）。
 - **不再每日主动断网（2026-11-13 变更）**：实测现代电信校园网 WAN 侧走 DHCP（租期 2 小时、每小时自动续期），认证会话可连续保持 24 小时以上，未观察到「48 小时硬顶」到期。原「清晨 05:30 主动 ifdown wan 重置会话」的做法每次都会主动断网 25 秒至数分钟，风险大于收益，已默认停用（脚本保留，可按需手动执行）。详见 [FAQ Q6](#q6)。
 - **OpenWrt 23.05 内核级防共享伪装装甲**：
-  - **TTL / Hop Limit 强制锁定**：出向 IPv4 与 IPv6 数据包强制改写为 `64`，彻底抹除路由转发跳数痕迹。
+  - **TTL / Hop Limit 强制锁定为 128**：出向 IPv4/IPv6 数据包统一改写为 `128`，既抹除路由转发跳数差异（63/127 混杂），又与 Windows `Channel 1` 认证通道口径完全自洽。
   - **NTP 时钟流量内网劫持**：局域网 UDP 123 端口授时请求自动重定向至路由器本地时钟源，消除各设备硬件时钟频偏特征。
-  - **暴露特征隐身**：禁用 UPnP、LLTD 拓扑发现及外网 ICMP Ping 响应，隐藏路由器网络暴露面。
-- **芯片级防崩溃加固（关键避坑）**：
-  - 强制关闭导致 MT7621 等机型在 Wi-Fi 高并发下触发内核 Panic 猝死硬重启的硬件加速（`flow_offloading_hw=0`），兼顾千兆纯软加速与 100% 长期不宕机。
+  - **暴露特征隐身**：将 WAN DHCP 客户端主机名由默认 `OpenWrt` 伪装为 `DESKTOP-XXXX`，禁止 `dnsmasq` 监听 WAN 53 端口，禁用 UPnP、LLTD 拓扑发现及外网 ICMP Ping 响应。
+- **流加速防穿透与芯片级防崩溃加固（关键避坑）**：
+  - 强制关闭**软件流加速（`flow_offloading=0`）与硬件流加速（`flow_offloading_hw=0`）**：前者会在 `fw4 ingress flowtable` 阶段让约 95% 转发流量绕过 `postrouting` 导致 TTL 穿透；后者还会导致 MT7621 等机型在 Wi-Fi 高并发下触发内核 Panic 猝死硬重启。关闭后 MT7621 纯软转发仍可稳定承载 100~300M 校园网且 TTL 100% 改写生效。
 - **工业级稳定性与闪存保护**：
   - 由 OpenWrt `procd` 守护进程接管，异常崩溃 5 秒自动拉起。
   - 运行日志与临时状态严格受限于内存盘（`tmpfs`），零闪存磨损。
@@ -67,7 +67,7 @@
 | 关注维度 | 上游拨号库 (如 ESurfingClient-CVersion) | ESurfing-OpenWrt-Armor (本项目) |
 | :--- | :--- | :--- |
 | **主要定位** | 底层 C 语言协议引擎与命令行拨号工具 | **宿舍全屋设备共享上网的开箱即用网关方案** |
-| **防多设备检测** | ❌ 仅负责建立连接，不涉及多设备流量伪装 | **内置出向 TTL=64、NTP 劫持、UPnP 禁用等全套防封规则** |
+| **防多设备检测** | ❌ 仅负责建立连接，不涉及多设备流量伪装 | **内置出向 TTL=128（匹配 Windows 通道）、DHCP 主机名隐身、NTP 劫持、UPnP/WAN-53 禁用等全套防封规则** |
 | **新固件防火墙适配**| ❌ 依赖老版 iptables 或需用户自理 | **原生适配 OpenWrt 23.05 的新一代 `fw4 (nftables)` 规则系统** |
 | **真实业务避坑图谱**| ❌ 不涉及高校特定业务报错分析 | **详细拆解 `13018000`（Web锁死）与 `140010`（路由拦截）的成因与解决方案** |
 | **开箱交付形态** | 需熟悉交叉编译或 Linux 极客手动配置 | **提供一键自动化加固脚本 (`setup-hardening.sh`) 与全自动体检脚本 (`check-status.sh`)** |
@@ -78,12 +78,12 @@
 
 | 文件 | 类型 | 用途说明 |
 | :--- | :--- | :--- |
-| [`setup-hardening.sh`](./setup-hardening.sh) | Shell 脚本 | **OpenWrt 一键防多设备检测加固脚本**（自动注入出向 TTL=64、配置 NTP 局域网劫持、隐藏路由特征、关闭崩溃级硬件流加速，并清理历史遗留的高频看门狗/续约定时任务） |
-| [`check-status.sh`](./check-status.sh) | Shell 脚本 | **一键状态健康自检脚本**（检查网卡、IP、拨号进程、防火墙计数、外网 DNS 与 204 放行、硬件流加速配置与定时计划） |
+| [`setup-hardening.sh`](./setup-hardening.sh) | Shell 脚本 | **OpenWrt 一键防多设备检测加固脚本**（自动注入出向 TTL=128、配置 NTP 局域网劫持、伪装 WAN DHCP 主机名、禁用 UPnP/LLTD 与 WAN 53 端口监听、关闭导致 TTL 穿透与内核崩溃的软/硬件流加速、锁定配置目录权限 `700`，并清理历史遗留的高频看门狗/续约定时任务） |
+| [`check-status.sh`](./check-status.sh) | Shell 脚本 | **一键状态健康自检脚本**（检查网卡、IP、DHCP 主机名伪装、拨号进程、配置目录权限、防火墙 TTL 计数、WAN 53 端口隔离、外网 DNS 与 204 放行、软/硬件流加速与定时计划） |
 | [`esurfing-watchdog.sh`](./esurfing-watchdog.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（新版客户端已自带 6 阶自愈，外部高频重启会打断原生退避并可能触发机房 35 分钟防频控。保留仅供排障参考，且**不做通道切换**，永远锁定 Channel 1） |
 | [`esurfing-renew.sh`](./esurfing-renew.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（每次执行都会 `ifdown wan` 主动断网 25s~数分钟，曾在真实环境造成 2 小时断网。仅在你**确认**线路存在租期到期踢线时手动执行一次） |
 | [`sync-school-dns.sh`](./sync-school-dns.sh) | Shell 脚本 | **学校 DNS 自动同步**（把校园网 DHCP 下发的学校 DNS 自动同步为 smartdns 上游，防止 DNS 软件导致「认证↔DNS」死锁，IP 不变时零开销） |
-| [`40-ttl-mangle.nft`](./40-ttl-mangle.nft) | nftables 规则 | OpenWrt 23.05+ (fw4) 原生出向流量锁定 TTL/HopLimit=64 规则片段 |
+| [`40-ttl-mangle.nft`](./40-ttl-mangle.nft) | nftables 规则 | OpenWrt 23.05+ (fw4) 原生出向流量锁定 TTL/HopLimit=128（匹配 Windows 通道）规则片段 |
 | [`esurfingclient.example.json`](./esurfingclient.example.json) | 配置模板 | 天翼校园客户端脱敏配置文件模板（严格限制为 `chmod 600`，内置 Windows 客户端 Channel 1 通道参数） |
 | [`README.md`](./README.md) | 文档 | 完整通用部署指南、架构原理与深度故障避坑图谱 |
 | [`.gitignore`](./.gitignore) | 配置文件 | 忽略临时文件、运行日志、明文密码凭据及系统缓存，杜绝敏感信息误提交 |
@@ -113,9 +113,9 @@
 
 ## 🚀 通用部署教程（全机型适用）
 
-### ⚠️ 部署前必读：**必须使用 v2.3.1-r5 或更新的客户端**
+### ⚠️ 部署前必读：**必须使用 v2.3.2-r1 或更新的客户端**
 
-> **本项目只支持 `esurfingclient` v2.3.1-r5 及以上版本。** 低于该版本请先升级，否则本项目的守护策略、配置路径、排障方法**全部不适用**。
+> **本项目推荐 `esurfingclient` v2.3.2-r1 及以上版本（最低要求 v2.3.1-r5）。** 低于 v2.3.x 请先升级，否则本项目的守护策略、配置路径、排障方法**全部不适用**；`v2.3.2-r1` 额外修复了配置文件打包问题并临时排除了无法登录的 `121` 服务器。
 
 **先查你的版本：**
 
@@ -125,21 +125,21 @@ opkg list-installed | grep esurfingclient
 /usr/bin/esurfingclient --help 2>&1 | head -3
 ```
 
-**输出不是 `2.3.1-r5` 或更高 → 请先去升级**，不要继续往下部署：
+**输出不是 `2.3.2-r1` 或更高 → 请先去升级**，不要继续往下部署：
 
 ```sh
 cd /tmp
 # 把 ARCH 换成你自己的架构（见下一步「常见芯片架构速查表」）
 ARCH=mipsel_24kc
 
-wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/esurfingclient_2.3.1-5_${ARCH}.ipk
-wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/luci-app-esurfingclient_2.3.1-5_all.ipk
+wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/esurfingclient_2.3.2-1_${ARCH}.ipk
+wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/luci-app-esurfingclient_2.3.2-1_all.ipk
 opkg install esurfingclient_*.ipk luci-app-esurfingclient_*.ipk
 ```
 
 > 国内下载慢可在 URL 前加反代前缀，如 `https://ghproxy.net/https://github.com/...`
 >
-> 最新版本号以 [上游 Releases](https://github.com/BadGhost520/ESurfingClient-CVersion/releases) 为准。本文档编写时最新为 **v2.3.1-r5（2026-11-06 发布）**。
+> 最新版本号以 [上游 Releases](https://github.com/BadGhost520/ESurfingClient-CVersion/releases) 为准。本文档编写时最新正式版为 **v2.3.2-r1（2026-11-21 发布）**。
 
 **用旧版会发生什么（不是危言耸听）：**
 
@@ -191,20 +191,20 @@ opkg install esurfingclient_*.ipk luci-app-esurfingclient_*.ipk
    前往 [BadGhost520/ESurfingClient-CVersion Releases](https://github.com/BadGhost520/ESurfingClient-CVersion/releases) 页面，
    按第 1 步查到的架构下载对应 `.ipk`，上传至路由器 `/tmp` 目录。
 
-   > 💡 **建议使用最新版**（推荐当前最新的 `v2.3.1-r5`）。
+   > 💡 **建议使用最新版**（推荐当前最新的 `v2.3.2-r1`）。
    > 若你使用了 smartdns / AdGuard Home / mosdns 等接管 DNS 的软件，
-   > **安装前务必先读 [FAQ Q7](#faq)**，否则认证会在第一步直接因无法解析而退出。
+   > **安装前仍建议先读 [FAQ Q7](#faq)** 同步学校 DNS，防止未认证期间浏览器 Portal 跳转与校内域名解析受阻。
 
    ```bash
    cd /tmp
 
-   # 以 mipsel_24kc（小米路由 3G/4、红米 AC2100 等 MT7621 机型）为例，最新 v2.3.1-r5：
-   wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/esurfingclient_2.3.1-5_mipsel_24kc.ipk
-   wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/luci-app-esurfingclient_2.3.1-5_all.ipk
+   # 以 mipsel_24kc（小米路由 3G/4、红米 AC2100 等 MT7621 机型）为例，最新 v2.3.2-r1：
+   wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/esurfingclient_2.3.2-1_mipsel_24kc.ipk
+   wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/luci-app-esurfingclient_2.3.2-1_all.ipk
 
-   # 以 aarch64_cortex-a53（小米 AX3000T、红米 AX6000 等 MT7981 机型）为例，最新 v2.3.1-r5：
-   # wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/esurfingclient_2.3.1-5_aarch64_cortex-a53.ipk
-   # wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.1-r5/luci-app-esurfingclient_2.3.1-5_all.ipk
+   # 以 aarch64_cortex-a53（小米 AX3000T、红米 AX6000 等 MT7981 机型）为例，最新 v2.3.2-r1：
+   # wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/esurfingclient_2.3.2-1_aarch64_cortex-a53.ipk
+   # wget https://github.com/BadGhost520/ESurfingClient-CVersion/releases/download/v2.3.2-r1/luci-app-esurfingclient_2.3.2-1_all.ipk
 
    # 执行安装 (建议主程序与 LuCI 界面一同安装)
    opkg install esurfingclient_*.ipk luci-app-esurfingclient_*.ipk
@@ -238,8 +238,9 @@ ifdown wan && ifup wan
 创建并编辑配置文件（以最新版为例），填入你的宽带账号与密码（文件权限必须设为 `600`，杜绝密码泄露）：
 
 ```bash
-# 确保配置目录就绪
+# 确保配置目录就绪并锁定目录权限 (防止上游程序写回配置时重置为 644 导致非 root 可读)
 mkdir -p /etc/esurfingclient
+chmod 700 /etc/esurfingclient
 
 cat << 'EOF' > /etc/esurfingclient/ESurfingClient.json
 {
@@ -250,6 +251,16 @@ cat << 'EOF' > /etc/esurfingclient/ESurfingClient.json
   "conn_timeout": 7,
   "op_timeout": 10,
   "web_port": 8888,
+  "probe_hosts": [
+    {
+      "host": "connectivitycheck.platform.hicloud.com",
+      "ips": ["183.61.185.93", "125.88.255.53"]
+    },
+    {
+      "host": "connect.rom.miui.com",
+      "ips": ["202.69.4.32", "220.181.104.183"]
+    }
+  ],
   "accounts": [
     {
       "username": "<你的宽带账号>",
@@ -268,7 +279,8 @@ chmod 600 /etc/esurfingclient/ESurfingClient.json
 
 > **参数说明**：
 > - `channel: 1`：使用 Windows 客户端协议通道（User-Agent: `CCTP/WinSVR5/1068`），匹配 CDC-HTTP-PAP 协议与动态 ZSM 算号规则。
-> - `log_lv: 4`：**推荐设为 `4`（INFO）或 `2`（告警级）**。切勿设为 `6`（VERBOSE），否则客户端每秒都会向内存盘狂刷底层报文与 curl 调试日志，堆积数十兆轮转日志挤占路由器 RAM；设为 `4` 或 `2` 并配合本项目的月度清理计划，可确保关键断网排查信息完整且终身免维护。
+> - `log_lv: 4`：**推荐设为 `4`（INFO）或 `2`（告警级）**。切勿设为 `6`（TRACE，旧版称 VERBOSE），否则客户端每秒都会向内存盘狂刷底层报文与 curl 调试日志，堆积数十兆轮转日志挤占路由器 RAM；设为 `4` 或 `2` 并配合本项目的每周归档清理计划，可确保关键断网排查信息完整且终身免维护。
+> - `probe_hosts`：`v2.3.x` 内置的固定 IP 并发探测目标（走 `CURLOPT_RESOLVE`，不依赖系统 DNS）；若留空，程序启动时也会自动补全并写回默认值。
 > - `conn_timeout: 7` 与 `op_timeout: 10`：为兼顾校园网高峰期波动设置的最佳超时窗口。
 > - `mark: ""`：**单拨场景必须留空**。该字段供 mwan3 多拨绑定接口使用，主程序会用 `strtoul(value, NULL, 16)` 按 **十六进制** 解析；写成 `"dorm"`、`"home"` 这类备注名会被解析成 `0xd`、`0x0` 之类的错误标记，导致 curl 请求被 `ip rule` 的 `unreachable` 兜底规则丢弃，表现为周期性 `主检测 URL 无法连通` 超时。多拨用户请填写 `ip rule show` 里的真实标记值（如 `"0x100"`、`"0x200"`）。
 
@@ -294,7 +306,7 @@ chmod +x setup-hardening.sh
 sh setup-hardening.sh
 ```
 
-*脚本会自动完成：出向 TTL/HL=64 规则注入、本地 NTP 授时服务启用与局域网重定向劫持、关闭 UPnP/LLTD、屏蔽外网 Ping、关闭导致内核 Panic 猝死重启的硬件流加速，并**主动清理**历史遗留的高频外部看门狗与清晨续约定时任务。*
+*脚本会自动完成：出向 TTL/HL=128 规则注入、本地 NTP 授时服务启用与局域网重定向劫持、伪装 WAN DHCP 主机名（脱离 `OpenWrt`）、关闭 UPnP/LLTD 与 WAN 53 端口暴露、屏蔽外网 Ping、关闭导致 TTL 穿透与内核 Panic 的软件/硬件流加速、锁定配置目录权限 `700`，并**主动清理**历史遗留的高频外部看门狗与清晨续约定时任务。*
 
 > **注意**：脚本会**主动删除** `crontab` 里已有的 `esurfing-renew.sh` / `esurfing-watchdog.sh` 任务。这是有意为之——这两类任务会造成确定性断网或触发机房频控（原因见 [FAQ Q6](#q6)）。日常守护由客户端自带的 Watchdog + procd 完成。
 
@@ -305,14 +317,14 @@ sh setup-hardening.sh
 <details>
 <summary>👉 点击展开查看手动配置细节</summary>
 
-1. **统一出向流量 TTL / Hop Limit 为 64**：
+1. **统一出向流量 TTL / Hop Limit 为 128（匹配 Windows 通道）**：
    在 OpenWrt 23.05 的 `fw4` 规则目录中添加自定义 nftables 片段：
    ```bash
    cat << 'EOF' > /etc/nftables.d/40-ttl-mangle.nft
    chain mangle_postrouting_ttl {
        type filter hook postrouting priority 300; policy accept;
-       oifname "wan" ip ttl set 64 counter
-       oifname "wan" ip6 hoplimit set 64 counter
+       oifname "wan" ip ttl set 128 counter
+       oifname "wan" ip6 hoplimit set 128 counter
    }
    EOF
    ```
@@ -336,8 +348,17 @@ sh setup-hardening.sh
    uci commit firewall
    ```
 
-3. **关闭暴露特征与 WAN 口 ICMP Ping**：
+3. **关闭暴露特征、伪装 DHCP 主机名与屏蔽 WAN 53/Ping**：
    ```bash
+   # 伪装 WAN DHCP 主机名（防止每小时续租向学校自报 hostname:OpenWrt）
+   uci set network.wan.hostname='DESKTOP-7K4M9Q2'
+   uci set network.wan.norelease='1'
+   uci commit network
+
+   # 禁止 dnsmasq 监听 WAN 口 53 端口
+   uci add_list dhcp.@dnsmasq[0].notinterface='wan'
+   uci commit dhcp && /etc/init.d/dnsmasq restart
+
    # 关闭 UPnP
    uci set upnpd.config.enabled='0' 2>/dev/null; uci commit upnpd 2>/dev/null
    /etc/init.d/miniupnpd stop 2>/dev/null && /etc/init.d/miniupnpd disable 2>/dev/null
@@ -350,22 +371,26 @@ sh setup-hardening.sh
    uci commit firewall
    ```
 
-4. **关闭芯片级硬件流加速（核心避坑，防路由器硬重启与 TTL 穿透）**：
+4. **关闭软件与硬件流加速（核心避坑，防 TTL 穿透与路由器硬重启）**：
    ```bash
-   # 保留软件流加速，禁用硬件加速 (flow_offloading_hw=0)
-   # 彻底根治 MT7621 等机型在 Wi-Fi 高并发下 PPE 硬件表崩溃引发的内核 Panic 硬重启
+   # 同时禁用软件流加速 (flow_offloading=0) 与硬件流加速 (flow_offloading_hw=0)
+   # 实测 fw4 的软件 flowtable 挂在 ingress 层，同样会让约 95% 转发包绕过 postrouting 导致 TTL 伪装穿透；
+   # 硬件加速还会在 MT7621 等机型 Wi-Fi 高并发下触发 PPE 崩溃硬重启
+   uci set firewall.@defaults[0].flow_offloading='0' 2>/dev/null
    uci set firewall.@defaults[0].flow_offloading_hw='0' 2>/dev/null
    uci commit firewall
 
-   # 若固件安装了 Turbo ACC 插件，务必同步关闭 turboacc 中的硬件流加速与硬件 WED
+   # 若固件安装了 Turbo ACC 插件，务必同步关闭其软件/SFE/硬件加速 (防止开机被重置)
    if [ -f /etc/config/turboacc ]; then
+       uci set turboacc.config.sw_flow='0' 2>/dev/null
        uci set turboacc.config.hw_flow='0' 2>/dev/null
+       uci set turboacc.config.sfe_flow='0' 2>/dev/null
        uci set turboacc.config.hw_wed='0' 2>/dev/null
        uci commit turboacc 2>/dev/null
    fi
 
-   # 重载防火墙使全部加固规则生效
-   /etc/init.d/firewall restart
+   # 校验并重载防火墙使全部加固规则生效
+   fw4 check && /etc/init.d/firewall reload
    ```
 
 5. **计划任务：只加日志清理，不加快守护脚本**：
@@ -376,10 +401,10 @@ sh setup-hardening.sh
    #     机房「60 秒登录 2 次休眠 35 分钟」的防频控机制
    # 日常守护交给客户端自身 Watchdog + procd 即可，无需任何第三方脚本。
 
-   # 仅添加日志清理（防 tmpfs 内存盘被轮转日志占满）
+   # 仅添加归档日志清理（防 tmpfs 内存盘被 v2.3.x YYYYMMDD-HHMMSS.log 历史归档占满）
    cat << 'EOF' >> /etc/crontabs/root
-   # 每月 1 号凌晨 04:00 自动清理历史轮转日志兜底 (防 tmpfs 内存盘溢出)
-   0 4 1 * * rm -f /tmp/log/esurfing/logs/logs/*.rotate.log 2>/dev/null
+   # 每周日凌晨 04:00 自动清理 7 天前的历史归档日志
+   0 4 * * 0 find /tmp/log/esurfing/logs/logs -type f -name "*.log" ! -name "run.log" -mtime +7 -exec rm -f {} + >/dev/null 2>&1
    EOF
 
    /etc/init.d/cron restart
@@ -499,11 +524,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://connect.rom.miui.com/generate_20
 - **特殊情况**：若断电瞬间恰好遇到电信旧会话尚未超时的极罕见情况，加上 60 秒的会话冷却退避期，最长约 1.5 ~ 2 分钟也会自动秒级自愈恢复。
 
 ### Q5：多人连路由器 WiFi 同时打游戏、看视频，会被运营商检测到吗？
-- **防护原理**：运营商多终端检测通常依赖三项特征：
-  1. **TTL 步长不一致**（Android 默认为 64、Windows 默认为 128、iOS 默认为 64，经过路由器 NAT 减 1 后暴露）-> 本项目通过 `40-ttl-mangle.nft` 强制统一改写出向 TTL 为 64。
+- **防护原理**：运营商多终端检测通常依赖四项特征：
+  1. **TTL 步长不一致**（Android/iOS 默认 64、Windows 默认 128，经过路由器 NAT 减 1 后出现 63/127 混杂）-> 本项目通过 `40-ttl-mangle.nft` + 禁用流加速（防 `flowtable` 绕过）将全部出向包 100% 统一改写为 **`128`**，与 Windows `Channel 1` 客户端口径完全自洽。
   2. **NTP 时钟偏差特征**（各设备微小晶振偏差形成的设备时钟指纹）-> 本项目将内网 NTP 授时请求统一重定向到路由器自身。
-  3. **网络特征探测**（主动扫描 UPnP、Ping 回应）-> 本项目已全部禁用。  
-  在此三重加固下，运营商机房 DPI 探针只能看到一台特征纯净的标准 Windows 终端。
+  3. **DHCP 主机名与端口暴露**（OpenWrt 默认向学校汇报 `hostname:OpenWrt`、WAN 口开放 53/Ping/UPnP 等）-> 本项目自动将 WAN DHCP 主机名伪装为 `DESKTOP-XXXX`，隔离 WAN 53 端口，并禁用 UPnP/LLTD/Ping。
+  4. **物理/IPv6 MAC 泄漏** -> 克隆电脑网卡 MAC，若校园网无公网 IPv6 建议在 WAN 口禁用 IPv6（防止 Link-Local 暴露路由器原厂 OUI）。  
+  在此加固下，运营商机房 DPI 探针只能看到一台特征纯净的标准 Windows 终端。
 
 ### Q6：需要每天主动重置会话吗？「48 小时租期」还成立吗？为什么严禁盲目切通道？
 
@@ -585,7 +611,7 @@ esurfing-renew: 清晨会话刷新成功，已放行上网！(用时 5 秒)
 
 ### Q7：装了 smartdns / AdGuard Home / mosdns 后，认证程序反复失败、日志报「联网检测全部失败」？
 
-> **这是 v2.2.0 才暴露出来的高频坑，v2.1.5 及以下不会遇到。**
+> **版本演进说明**：该死锁在 **`v2.2.0`** 最为致命（移除 IP 兜底后完全依赖系统 DNS）。上游从 **`v2.2.1-r6+` / `v2.3.x`** 起已引入 `probe_hosts` + `CURLOPT_RESOLVE` 固定 IP 并发探测，认证程序自身的联网检测不再走系统 DNS；但**仍强烈建议按本节同步学校 DNS**，否则未认证期间浏览器 Portal 跳转、校内域名解析以及依赖 DNS 的健康检查脚本依然会卡死。
 
 #### ⚡ 先做这一步：30 秒判断你是否需要读本节
 
@@ -746,31 +772,34 @@ ping -c2 <学校DNS>                                # 通   ← 这个组合 = �
 
 - **顺带提醒**：DNS 软件的上游里保留学校 DNS **不会削弱优选效果**。`response-mode fastest-ip` 仍是多上游并发竞争取最快，学校 DNS 只是多了一个候选，不独占、不屏蔽常规域名。
 
-### Q8：为什么路由器（如小米 3G、红米 AC2100、新路由 3 等 MT7621 机型）在 Wi-Fi 高并发或多设备连网时突然莫名其妙猝死硬重启？
+### Q8：为什么必须同时关闭软件流加速和硬件流加速？（MT7621 猝死重启 + `flowtable` TTL 穿透）
 
-- **现象描述**：
-  平时上网正常，但宿舍几台手机/电脑同时连上 Wi-Fi 刷视频、下载大文件或打游戏时，路由器突然所有指示灯熄灭或闪烁，**整机瞬间断电式硬重启**；重启后查看系统日志没有任何报错，闪存崩溃日志也是空的。
-- **底层根因（芯片级 PPE 硬件加速陷阱）**：
-  这是由于开启了 **芯片硬件流加速 (`flow_offloading_hw=1` / MediaTek PPE HWNAT)** 造成的致命内核崩溃！
-  1. **MT7621 根本没有无线硬件卸载引擎**：MT7621 芯片的 PPE 引擎仅针对 MT7530 有线以太网交换芯片，硬件上根本不支持 MT7603/MT7612 无线芯片的流卸载（无线硬件卸载 WED 是新一代 Filogic 芯片的专属）。
-  2. **网桥流表错位引发内核 Panic**：当 OpenWrt 防火墙开启硬件加速时，系统会将无线 AP 接口（`phy0-ap0`/`phy1-ap0`）硬塞入 `flags offload` 流表。多台设备连 Wi-Fi 发起高并发连接时，数据帧触发 MediaTek PPE 描述符环错位与内存越界访问（触发内核 Oops: `Kernel panic - not syncing: Fatal exception`）。配合 Linux 默认的 `panic=3`，系统在 3 秒内直接触发 SoC 硬件复位立即硬重启！
+- **现象 1（硬件加速导致猝死硬重启）**：
+  平时上网正常，但宿舍几台手机/电脑同时连上 Wi-Fi 刷视频、下载大文件或打游戏时，MT7621 机型（小米 3G、红米 AC2100、新路由 3 等）突然所有指示灯熄灭或闪烁，**整机瞬间断电式硬重启**；重启后系统日志和闪存崩溃日志均为空。
+  - **根因**：MT7621 的 PPE 引擎仅针对 MT7530 有线交换芯片，不支持 MT7603/MT7612 无线卸载。开启 `flow_offloading_hw=1` 后无线接口（`phy0-ap0`/`phy1-ap0`）被塞入硬件流表，高并发时触发 PPE 描述符环越界导致 `Kernel panic`，配合默认 `panic=3` 直接硬复位。
+- **现象 2（软件加速导致约 95% 出向数据包 TTL 伪装穿透，实测证实）**：
+  很多教程认为「只关硬件加速、保留软件流加速（`flow_offloading=1`）」既能加速又不影响 TTL 伪装——**实测这是误区！**
+  - OpenWrt 23.05 `fw4` 的软件流加速会在 `ingress` 阶段建立 `flowtable ft`，一条 TCP/UDP 连接建立后，后续所有数据包直接从 `ingress` 转发到 `wan`，**完全跳过 `postrouting` 链**。
+  - 真实路由器 4 秒对比实测：开着 `flow_offloading=1` 时，`wan` 口发出 `4,356` 个包，但 `mangle_postrouting_ttl` 仅改写了 `216` 个包（**95% 的转发包带着原始 TTL 127/63 穿透发出**）；关闭 `flow_offloading=0` 后同等实测 `4,802 / 4,808`（99.9%，全部 IPv4 流量 100% 命中）。`check-status.sh` 原本只看计数器是否在涨，会给出虚假的 `[PASS]`。
 - **彻底解决办法**：
-  **必须彻底关闭硬件流量加速 (`flow_offloading_hw=0`)，只保留纯软件流量加速 (`flow_offloading=1`)**。
-  MT7621 双核四线程 880MHz 跑纯软件 Fastpath（nft_flow_offload）跑满千兆线速毫无压力，CPU 占用极低，且 100% 稳定绝不再猝死：
+  **必须同时关闭软件流加速（`flow_offloading=0`）与硬件流加速（`flow_offloading_hw=0`）**。MT7621 双核四线程纯软路由转发承载常见 100~300M 校园网完全充裕，且可同时保证 **100% TTL 伪装生效 + 零 PPE 内核崩溃**：
   ```sh
-  # 1. 关闭防火墙硬件流加速
+  # 1. 关闭防火墙软件与硬件流加速
+  uci set firewall.@defaults[0].flow_offloading='0'
   uci set firewall.@defaults[0].flow_offloading_hw='0'
   uci commit firewall
 
-  # 2. 若安装了 Turbo ACC 插件，务必同步关闭 turboacc 的硬件加速 (防止开机被重置)
+  # 2. 若安装了 Turbo ACC 插件，务必同步关闭其软件/SFE/硬件加速 (防止开机被重置)
   if [ -f /etc/config/turboacc ]; then
+      uci set turboacc.config.sw_flow='0'
       uci set turboacc.config.hw_flow='0'
+      uci set turboacc.config.sfe_flow='0'
       uci set turboacc.config.hw_wed='0'
       uci commit turboacc
   fi
 
-  # 3. 重启防火墙生效
-  /etc/init.d/firewall restart
+  # 3. 校验并重载防火墙生效
+  fw4 check && /etc/init.d/firewall reload
   ```
 
 ---

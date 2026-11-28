@@ -2,7 +2,7 @@
 # ==============================================================================
 # ESurfing-OpenWrt-Armor
 # OpenWrt 23.05+ (fw4 / nftables) 校园网防共享检测与网络层加固一键配置脚本
-# 项目主页: https://github.com/your-username/ESurfing-OpenWrt-Armor
+# 项目主页: https://github.com/NandaNg314/ESurfing-OpenWrt-Armor
 # 适用固件: OpenWrt 23.05 或更高版本 (基于 fw4 / nftables 防火墙架构)
 # ==============================================================================
 
@@ -39,35 +39,28 @@ if ! command -v fw4 >/dev/null 2>&1; then
     warn "未检测到 fw4 命令，当前系统可能不是 OpenWrt 23.05+，nftables 规则可能无法生效！"
 fi
 
-# 2. 配置出向 TTL & IPv6 Hop Limit = 64
-info "步骤 1/4: 配置出向数据包 TTL / Hop Limit 强制锁定为 64..."
+# 2. 配置出向 TTL & IPv6 Hop Limit = 128 (与 Windows Channel 1 认证通道自洽)
+info "步骤 1/6: 配置出向数据包 TTL / Hop Limit 强制锁定为 128 (匹配 Windows 默认值)..."
 mkdir -p /etc/nftables.d
 cat << 'EOF' > /etc/nftables.d/40-ttl-mangle.nft
 # OpenWrt 23.05 (fw4 / nftables)
-# Custom mangle rule for fixing outgoing TTL and IPv6 Hop Limit to 64
+# Custom mangle rule for fixing outgoing TTL to 128 (matches Windows Channel 1) and IPv6 Hop Limit to 128
 chain mangle_postrouting_ttl {
 	type filter hook postrouting priority 300; policy accept;
-	oifname "wan" ip ttl set 64 counter
-	oifname "wan" ip6 hoplimit set 64 counter
+	oifname "wan" ip ttl set 128 counter
+	oifname "wan" ip6 hoplimit set 128 counter
 }
 EOF
 info "-> 已生成 /etc/nftables.d/40-ttl-mangle.nft"
 
 # 3. 启用本地 NTP 授时服务并配置局域网 NTP 劫持
-info "步骤 2/4: 配置本地 NTP 授时与局域网 UDP 123 流量重定向..."
+info "步骤 2/6: 配置本地 NTP 授时与局域网 UDP 123 流量重定向..."
 uci set system.ntp.enable_server='1'
 uci commit system
 /etc/init.d/sysntpd restart >/dev/null 2>&1 || true
 
-# 检查是否已存在名为 Redirect-NTP 的防火墙规则，避免重复添加
-EXISTING_RULE=""
-for i in $(seq 0 20); do
-    RULE_NAME=$(uci get firewall.@redirect[$i].name 2>/dev/null || true)
-    if [ "$RULE_NAME" = "Redirect-NTP" ]; then
-        EXISTING_RULE="$i"
-        break
-    fi
-done
+# 检查是否已存在名为 Redirect-NTP 的防火墙规则，避免重复添加（不限规则数量）
+EXISTING_RULE=$(uci show firewall 2>/dev/null | grep "name='Redirect-NTP'" | sed -n "s/.*@redirect\[\([0-9]*\)\].*/\1/p" | head -n1)
 
 if [ -z "$EXISTING_RULE" ]; then
     uci add firewall redirect >/dev/null
@@ -83,8 +76,8 @@ else
     info "-> 防火墙规则 Redirect-NTP 已存在，跳过重复创建"
 fi
 
-# 4. 关闭 UPnP 与 LLTD 拓扑发现
-info "步骤 3/4: 关闭 UPnP、LLTD 等局域网暴露特征服务..."
+# 4. 关闭 UPnP / LLTD 拓扑发现、伪装 WAN DHCP 主机名并禁止 dnsmasq 监听 WAN 53 端口
+info "步骤 3/6: 关闭 UPnP/LLTD、隐藏 WAN DHCP 主机名与 53 端口暴露..."
 if [ -f /etc/config/upnpd ]; then
     uci set upnpd.config.enabled='0' 2>/dev/null || true
     uci commit upnpd 2>/dev/null || true
@@ -98,18 +91,35 @@ if [ -f /etc/init.d/lltd ]; then
     /etc/init.d/lltd stop 2>/dev/null || true
     /etc/init.d/lltd disable 2>/dev/null || true
 fi
-info "-> UPnP 与 LLTD 服务已禁用"
+
+# 伪装 WAN DHCP 客户端主机名 (避免每小时向校园网自报 hostname:OpenWrt)
+CUR_WAN_HOST=$(uci -q get network.wan.hostname 2>/dev/null || echo "")
+if [ -z "$CUR_WAN_HOST" ] || [ "$CUR_WAN_HOST" = "OpenWrt" ] || [ "$CUR_WAN_HOST" = "openwrt" ]; then
+    # 基于本机 MAC 派生稳定的 Windows 风格主机名 (同一设备幂等，不同设备不撞名)
+    MAC_TAG=$(cat /sys/class/net/br-lan/address /sys/class/net/eth0/address 2>/dev/null | head -n1 | tr -d ':' | tr 'a-f' 'A-F' | cut -c 6-12)
+    [ -n "$MAC_TAG" ] || MAC_TAG="7K4M9Q2"
+    uci set network.wan.hostname="DESKTOP-${MAC_TAG}"
+    uci set network.wan.norelease='1'
+    uci commit network
+    info "-> 已将 WAN DHCP 主机名伪装为 DESKTOP-${MAC_TAG} (下次续租或执行 ubus call network reload 生效)"
+else
+    info "-> WAN DHCP 主机名已自定义为 $CUR_WAN_HOST，保持不变"
+fi
+
+# 禁止 dnsmasq 在 WAN 口监听 53 端口，避免校园网同网段扫到路由器 DNS 服务
+if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+    if ! uci -q get dhcp.@dnsmasq[0].notinterface 2>/dev/null | grep -qw "wan"; then
+        uci add_list dhcp.@dnsmasq[0].notinterface='wan'
+        uci commit dhcp
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        info "-> 已禁止 dnsmasq 监听 WAN 口 53 端口"
+    fi
+fi
+info "-> UPnP、LLTD、DHCP 主机名与 WAN 53 端口隐身加固完成"
 
 # 5. 关闭 WAN 口 Ping 响应 (Allow-Ping)
-info "步骤 4/5: 关闭 WAN 口 ICMP Ping 响应..."
-ALLOW_PING_IDX=""
-for i in $(seq 0 20); do
-    RULE_NAME=$(uci get firewall.@rule[$i].name 2>/dev/null || true)
-    if [ "$RULE_NAME" = "Allow-Ping" ]; then
-        ALLOW_PING_IDX="$i"
-        break
-    fi
-done
+info "步骤 4/6: 关闭 WAN 口 ICMP Ping 响应..."
+ALLOW_PING_IDX=$(uci show firewall 2>/dev/null | grep "name='Allow-Ping'" | sed -n "s/.*@rule\[\([0-9]*\)\].*/\1/p" | head -n1)
 
 if [ -n "$ALLOW_PING_IDX" ]; then
     uci set firewall.@rule["$ALLOW_PING_IDX"].enabled='0'
@@ -119,19 +129,23 @@ else
     warn "-> 未在 firewall 配置中找到名为 Allow-Ping 的规则，请按需手动检查"
 fi
 
-# 6. 关闭硬件流量加速 (保留软件流加速，防止硬件 NAT 绕过防火墙导致出向 TTL 伪装穿透，并避免 MT7621 等机型 PPE 崩溃硬重启)
-info "步骤 5/6: 优化流量转发加速策略 (关闭硬件加速，确保出向 TTL 100% 被改写，杜绝内核 Panic)..."
-if uci get firewall.@defaults[0].flow_offloading_hw >/dev/null 2>&1; then
-    uci set firewall.@defaults[0].flow_offloading_hw='0'
-    uci commit firewall
-    info "-> 已禁用 flow_offloading_hw (杜绝硬件 PPE 绕过 Netfilter)"
-fi
+# 6. 关闭软件与硬件流加速
+# 【实测避坑】不仅硬件加速 (flow_offloading_hw) 会引发 MT7621 PPE 崩溃并绕过防火墙，
+# OpenWrt fw4 的软件流加速 (flow_offloading / nft_flow_offload) 也会通过 ingress flowtable
+# 让已建立连接跳过 postrouting 链，实测导致约 95% 出向转发包绕过 TTL 改写！
+info "步骤 5/6: 关闭软件与硬件流加速 (防止 flowtable 绕过 TTL 改写，并杜绝 MT7621 PPE 崩溃)..."
+uci set firewall.@defaults[0].flow_offloading='0'
+uci set firewall.@defaults[0].flow_offloading_hw='0'
+uci commit firewall
+info "-> 已禁用 flow_offloading 与 flow_offloading_hw (确保出向 TTL 伪装 100% 生效)"
 
 if [ -f /etc/config/turboacc ]; then
+    uci set turboacc.config.sw_flow='0' 2>/dev/null || true
     uci set turboacc.config.hw_flow='0' 2>/dev/null || true
+    uci set turboacc.config.sfe_flow='0' 2>/dev/null || true
     uci set turboacc.config.hw_wed='0' 2>/dev/null || true
     uci commit turboacc 2>/dev/null || true
-    info "-> 已禁用 turboacc 硬件加速 (杜绝 Turbo ACC 开机自动重新开启硬件流)"
+    info "-> 已禁用 turboacc 软件/SFE/硬件加速 (防开机被 Turbo ACC 重新打开)"
 fi
 
 # 7. 清理历史遗留的主动断网/高频看门狗任务
@@ -147,8 +161,11 @@ if [ -f "$SCRIPT_DIR/esurfing-renew.sh" ] || [ -f "$SCRIPT_DIR/esurfing-watchdog
     info "-> 检测到仓库含 renew/watchdog 脚本, 已按当前策略跳过安装 (需要时请手动复制到 /usr/bin/)"
 fi
 
-# 严格保护账号配置文件权限 (chmod 600，兼容新旧路径)
+# 严格保护账号配置文件及目录权限 (兼容新旧路径)
+# 上游程序在写回 ESurfingClient.json 时会用默认权限覆盖文件 (644)，
+# 因此同步将父目录锁定为 chmod 700，确保非 root 进程永远无法读取明文密码。
 CFG_DIR=$(uci -q get esurfingclient.config.dir 2>/dev/null || echo "/etc/esurfingclient")
+[ -d "$CFG_DIR" ] && [ "$CFG_DIR" != "/etc/config" ] && chmod 700 "$CFG_DIR" 2>/dev/null || true
 [ -f "$CFG_DIR/ESurfingClient.json" ] && chmod 600 "$CFG_DIR/ESurfingClient.json" 2>/dev/null || true
 [ -f "/etc/config/esurfingclient" ] && chmod 600 "/etc/config/esurfingclient" 2>/dev/null || true
 
@@ -187,13 +204,20 @@ sed -i '/已停用 2026-11-13.*主动断网/d' /etc/crontabs/root 2>/dev/null ||
 sed -i '/esurfing-watchdog\.sh/d' /etc/crontabs/root 2>/dev/null || true
 info "-> 已清理续约/看门狗定时任务 (不再部署这两个脚本，日常守护交给客户端自身 Watchdog)"
 
-if ! grep -q 'rotate.log' /etc/crontabs/root 2>/dev/null; then
+# 清理仅匹配 *.rotate.log 的旧版日志任务（v2.3.x 归档日志格式为 YYYYMMDD-HHMMSS.log）
+if grep -q 'rotate\.log' /etc/crontabs/root 2>/dev/null; then
+    sed -i '/rotate\.log/d' /etc/crontabs/root 2>/dev/null || true
+    sed -i '/每月 1 号凌晨 04:00 自动清理历史轮转日志/d' /etc/crontabs/root 2>/dev/null || true
+    CRON_MODIFIED=1
+fi
+
+if ! grep -q '/tmp/log/esurfing/logs' /etc/crontabs/root 2>/dev/null; then
     cat << 'EOF' >> /etc/crontabs/root
-# 每月 1 号凌晨 04:00 自动清理历史轮转日志兜底 (防 tmpfs 内存盘溢出)
-0 4 1 * * rm -f /tmp/log/esurfing/logs/logs/*.rotate.log 2>/dev/null
+# 每周日凌晨 04:00 自动清理 7 天前的历史归档日志 (兼容 v2.3.x YYYYMMDD-HHMMSS.log 与旧版 rotate.log)
+0 4 * * 0 find /tmp/log/esurfing/logs/logs -type f -name "*.log" ! -name "run.log" -mtime +7 -exec rm -f {} + >/dev/null 2>&1
 EOF
     CRON_MODIFIED=1
-    info "-> 已注入每月历史日志自动清理兜底任务"
+    info "-> 已注入每周历史归档日志自动清理兜底任务"
 fi
 
 if [ "$CRON_MODIFIED" -eq 1 ]; then
@@ -202,9 +226,12 @@ else
     info "-> 计划任务已完整，跳过重复写入"
 fi
 
-# 8. 重启防火墙使规则生效
-info "正在重载防火墙服务 (fw4 restart)..."
-/etc/init.d/firewall restart >/dev/null 2>&1
+# 8. 校验并重载防火墙使规则生效（reload 尽量减少对现有连接的抖动）
+info "正在校验并重载防火墙服务 (fw4 check & firewall reload)..."
+if command -v fw4 >/dev/null 2>&1; then
+    fw4 check >/dev/null 2>&1 || warn "fw4 语法检查返回非零，尝试继续重载..."
+fi
+/etc/init.d/firewall reload >/dev/null 2>&1 || /etc/init.d/firewall restart >/dev/null 2>&1
 
 echo ""
 echo "============================================================"

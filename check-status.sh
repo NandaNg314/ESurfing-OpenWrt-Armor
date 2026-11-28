@@ -61,6 +61,30 @@ else
     warn "配置文件 MAC ($CONFIG_MAC) 与当前网卡生效 MAC ($ACTIVE_MAC) 不一致，建议执行 ifdown wan && ifup wan"
 fi
 
+WAN_SPEED=$(cat "/sys/class/net/$WAN_IFNAME/speed" 2>/dev/null || echo "")
+WAN_CARRIER_CHG=$(cat "/sys/class/net/$WAN_IFNAME/carrier_changes" 2>/dev/null || echo "")
+case "$WAN_SPEED" in
+    100|1000|2500|5000|10000)
+        if [ -n "$WAN_CARRIER_CHG" ] && [ "$WAN_CARRIER_CHG" -gt 30 ] 2>/dev/null; then
+            warn "WAN 口物理协商速率: ${WAN_SPEED}Mbps，但链路变动次数偏多 (${WAN_CARRIER_CHG} 次，建议顺手检查网线/水晶头)"
+        else
+            pass "WAN 口物理协商速率: ${WAN_SPEED}Mbps (链路变动计数: ${WAN_CARRIER_CHG:-未知})"
+        fi
+        ;;
+    10)
+        warn "WAN 口物理协商速率异常偏低: 10Mbps (请检查网线或水晶头接触)"
+        ;;
+esac
+
+# 检查 WAN DHCP 主机名伪装 (防止每小时续租向学校自报 hostname:OpenWrt)
+WAN_HOST_CFG=$(uci -q get network.wan.hostname 2>/dev/null || echo "")
+WAN_HOST_LIVE=$(ps w 2>/dev/null | grep "udhcpc.*-i $WAN_IFNAME" | grep -v grep | sed -n 's/.*hostname:\([^ ]*\).*/\1/p' | head -n1)
+if [ "$WAN_HOST_LIVE" = "OpenWrt" ] || [ "$WAN_HOST_LIVE" = "openwrt" ] || { [ -z "$WAN_HOST_LIVE" ] && { [ -z "$WAN_HOST_CFG" ] || [ "$WAN_HOST_CFG" = "OpenWrt" ]; }; }; then
+    warn "WAN DHCP 仍在向校园网汇报默认主机名 (${WAN_HOST_LIVE:-OpenWrt})，建议运行 setup-hardening.sh 伪装为 DESKTOP-XXXX"
+else
+    pass "WAN DHCP 主机名伪装已生效: ${WAN_HOST_LIVE:-${WAN_HOST_CFG:-已隐藏}}"
+fi
+
 echo ""
 
 # 2. 检查拨号进程 esurfingclient 状态
@@ -73,10 +97,19 @@ else
     fail "esurfingclient 未运行，请检查 /etc/init.d/esurfingclient start"
 fi
 
-# 检查配置文件路径 (兼容新版 /etc/esurfingclient 与旧版 /etc/config)
+# 检查配置文件路径与权限 (兼容新版 /etc/esurfingclient 与旧版 /etc/config)
 CFG_DIR=$(uci -q get esurfingclient.config.dir 2>/dev/null || echo "/etc/esurfingclient")
 if [ -f "$CFG_DIR/ESurfingClient.json" ]; then
     pass "找到主配置文件: $CFG_DIR/ESurfingClient.json (v2.3.0+ 标准路径)"
+    DIR_PERM=$(ls -ld "$CFG_DIR" 2>/dev/null | awk '{print $1}')
+    FILE_PERM=$(ls -l "$CFG_DIR/ESurfingClient.json" 2>/dev/null | awk '{print $1}')
+    if [ "$DIR_PERM" = "drwx------" ]; then
+        pass "配置目录权限安全 ($CFG_DIR: 700，已防上游写回覆盖 600 导致密码泄露)"
+    elif [ "$FILE_PERM" = "-rw-------" ]; then
+        warn "配置文件为 600 但目录 $CFG_DIR 非 700 ($DIR_PERM)；上游程序写回配置后会重置为 644，建议 chmod 700 $CFG_DIR"
+    else
+        warn "账号配置暴露风险 ($CFG_DIR: $DIR_PERM, 文件: $FILE_PERM)，建议执行 chmod 700 $CFG_DIR && chmod 600 $CFG_DIR/ESurfingClient.json"
+    fi
 elif [ -f "/etc/config/esurfingclient" ] && grep -q "accounts" /etc/config/esurfingclient; then
     pass "找到主配置文件: /etc/config/esurfingclient (旧版兼容路径)"
 else
@@ -112,8 +145,9 @@ info "3. 检查网络层防检测规则 (TTL 锁定 / NTP 劫持)..."
 if command -v nft >/dev/null 2>&1; then
     TTL_RULE=$(nft list chain inet fw4 mangle_postrouting_ttl 2>/dev/null || true)
     if [ -n "$TTL_RULE" ]; then
+        TTL_VAL=$(echo "$TTL_RULE" | sed -n 's/.*ip ttl set \([0-9]*\).*/\1/p' | head -n1)
         PACKETS_COUNT=$(echo "$TTL_RULE" | grep -oE "counter packets [0-9]+" | head -n1 | awk '{print $3}')
-        pass "出向 TTL=64 / Hop Limit=64 规则已生效 (已改写 $PACKETS_COUNT 个数据包)"
+        pass "出向 TTL=${TTL_VAL:-已锁定} 规则已生效 (已改写 $PACKETS_COUNT 个数据包)"
     else
         fail "未检测到 mangle_postrouting_ttl 规则链，请检查 /etc/nftables.d/40-ttl-mangle.nft"
     fi
@@ -158,15 +192,41 @@ else
     pass "WAN 口外网 ICMP Ping 响应已关闭 (未配置 Allow-Ping 规则)"
 fi
 
-# 3.6 检查硬件流量加速 (必须禁用，防止出向 TTL 改写穿透及 MT7621 等机型 PPE 崩溃)
+# 3.5b 检查 WAN 口是否暴露了 53 端口 (DNS 服务不应监听在校园网侧)
+if [ -n "$WAN_IPV4" ]; then
+    WAN_DNS_LISTEN=$(netstat -tuln 2>/dev/null | grep "${WAN_IPV4}:53 " || true)
+    if [ -n "$WAN_DNS_LISTEN" ]; then
+        warn "检测到 dnsmasq 监听在 WAN 口 (${WAN_IPV4}:53)，建议配置 dhcp.@dnsmasq[0].notinterface='wan' 避免暴露路由器特征"
+    else
+        pass "WAN 口未暴露 53 端口 (dnsmasq 已与校园网侧隔离)"
+    fi
+fi
+
+# 3.6 检查软件与硬件流量加速
+# 不仅硬件加速会触发 MT7621 PPE 崩溃并绕过防火墙，OpenWrt fw4 的软件 flowtable (ingress)
+# 同样会让已建立 TCP/UDP 转发流跳过 postrouting 链，实测导致约 95% 出向数据包 TTL 穿透！
+SW_FLOW=$(uci get firewall.@defaults[0].flow_offloading 2>/dev/null || echo "0")
 HW_FLOW=$(uci get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo "0")
+TURBO_SW_FLOW=$(uci get turboacc.config.sw_flow 2>/dev/null || echo "0")
 TURBO_HW_FLOW=$(uci get turboacc.config.hw_flow 2>/dev/null || echo "0")
-if [ "$HW_FLOW" = "0" ] && [ "$TURBO_HW_FLOW" = "0" ]; then
-    pass "硬件流加速已正确禁用 (避免芯片 PPE 异常崩溃并确保 TTL 伪装 100% 生效)"
-else
-    fail "检测到硬件流加速已启用 (firewall=$HW_FLOW, turboacc=$TURBO_HW_FLOW)！"
+TURBO_SFE_FLOW=$(uci get turboacc.config.sfe_flow 2>/dev/null || echo "0")
+ACTIVE_FT=""
+if command -v nft >/dev/null 2>&1; then
+    ACTIVE_FT=$(nft list flowtables 2>/dev/null | grep -oE "flowtable [a-zA-Z0-9_]+" | head -n1 || true)
+fi
+
+if [ "$HW_FLOW" != "0" ] || [ "$TURBO_HW_FLOW" != "0" ]; then
+    fail "检测到硬件流加速已启用 (firewall.hw=$HW_FLOW, turboacc.hw=$TURBO_HW_FLOW)！"
     fail "  这可能导致 MT7621 等机型在 Wi-Fi 高并发时触发内核 Panic 硬重启，且会导致出向 TTL 穿透"
-    fail "  修复建议：执行 setup-hardening.sh 或手动关闭 flow_offloading_hw"
+    fail "  修复建议：执行 setup-hardening.sh 或手动关闭 flow_offloading 与 flow_offloading_hw"
+elif [ "$SW_FLOW" != "0" ] || [ -n "$ACTIVE_FT" ]; then
+    fail "检测到软件流加速已启用 (firewall.sw=$SW_FLOW, flowtable=${ACTIVE_FT:-无})！"
+    fail "  fw4 软件 flowtable 挂在 ingress 阶段，会让绝大多数转发流跳过 postrouting 导致出向 TTL 改写穿透"
+    fail "  修复建议：执行 setup-hardening.sh 或设置 firewall.@defaults[0].flow_offloading='0' 并重载防火墙"
+elif [ "$TURBO_SW_FLOW" != "0" ] || [ "$TURBO_SFE_FLOW" != "0" ]; then
+    warn "Turbo ACC 配置中仍开启了软加速/SFE (sw=$TURBO_SW_FLOW, sfe=$TURBO_SFE_FLOW)，若启用服务将导致 TTL 穿透"
+else
+    pass "软件与硬件流加速均已禁用 (无 flowtable 旁路，确保出向 TTL 伪装 100% 生效且无 PPE 崩溃)"
 fi
 
 echo ""
@@ -269,10 +329,14 @@ else
     fi
 fi
 
-if echo "$CRON_JOB" | grep -q "rotate.log"; then
-    pass "Crontab 每月日志自动清理兜底任务已挂载"
+if echo "$CRON_JOB" | grep -qE "find /tmp/log/esurfing|/var/log/esurfing.*-name|rotate\.log"; then
+    if echo "$CRON_JOB" | grep -q "find /tmp/log/esurfing"; then
+        pass "Crontab 历史归档日志自动清理任务已挂载 (兼容 v2.3.x 归档格式)"
+    else
+        warn "Crontab 仅挂载了旧版 rotate.log 清理任务 (无法清理 v2.3.x 的 YYYYMMDD-HHMMSS.log 归档)，建议运行 setup-hardening.sh 更新"
+    fi
 else
-    warn "Crontab 中未找到每月日志清理任务，建议运行 setup-hardening.sh 注入"
+    warn "Crontab 中未找到历史日志清理任务，建议运行 setup-hardening.sh 注入"
 fi
 
 echo ""
