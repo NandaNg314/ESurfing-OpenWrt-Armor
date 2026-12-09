@@ -226,6 +226,36 @@ else
     info "-> 计划任务已完整，跳过重复写入"
 fi
 
+# 7.1 修复上游 init.d 的 procd crash loop 永久罢工陷阱并注入 WAN ifup 唤醒兜底
+# 上游默认 "procd_set_param respawn 60 5 5" 在学校半夜断网超过 ~3.5 分钟时会连崩 6 次，
+# 触发 procd 永久放弃拉起 (active with no instances)，导致学校恢复后整晚断网。
+# 改为 "respawn 300 30 0" (崩溃等 30s 重试防撞锁，retry=0 无限次拉起)，
+# 并配 99-esurfing-revive 防止未来 opkg 升级覆盖 init.d 再次罢工。
+if [ -f /etc/init.d/esurfingclient ]; then
+    if grep -qE 'procd_set_param respawn[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[1-9][0-9]*' /etc/init.d/esurfingclient; then
+        sed -i -E 's/procd_set_param respawn[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[1-9][0-9]*/procd_set_param respawn 300 30 0/' /etc/init.d/esurfingclient
+        info "-> 已将 /etc/init.d/esurfingclient 的 procd respawn 修正为 300 30 0 (防夜间断网触发 crash loop 永久罢工；下次服务重启生效)"
+    elif grep -q 'procd_set_param respawn 300 30 0' /etc/init.d/esurfingclient; then
+        info "-> /etc/init.d/esurfingclient 的 procd respawn 已为安全值 (300 30 0)"
+    fi
+fi
+
+mkdir -p /etc/hotplug.d/iface
+cat << 'EOF' > /etc/hotplug.d/iface/99-esurfing-revive
+#!/bin/sh
+# 仅在 WAN ifup 且认证进程已彻底退出时自动唤醒 (兜底防 procd crash loop 或 opkg 升级覆盖 init.d)
+# 认证进程存活时直接退出，绝不打断原生 Watchdog 自愈
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in wan*) ;; *) exit 0 ;; esac
+[ -x /etc/init.d/esurfingclient ] || exit 0
+/etc/init.d/esurfingclient enabled || exit 0
+pgrep -f 'esurfingclient --role auth' >/dev/null 2>&1 && exit 0
+logger -t esurfing-revive "WAN ifup 时发现认证进程已退出(可能因 procd crash loop)，自动拉起"
+/etc/init.d/esurfingclient start >/dev/null 2>&1 &
+EOF
+chmod 755 /etc/hotplug.d/iface/99-esurfing-revive
+info "-> 已部署 WAN ifup 进程唤醒兜底钩子 (/etc/hotplug.d/iface/99-esurfing-revive)"
+
 # 8. 校验并重载防火墙使规则生效（reload 尽量减少对现有连接的抖动）
 info "正在校验并重载防火墙服务 (fw4 check & firewall reload)..."
 if command -v fw4 >/dev/null 2>&1; then

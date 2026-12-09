@@ -78,7 +78,7 @@
 
 | 文件 | 类型 | 用途说明 |
 | :--- | :--- | :--- |
-| [`setup-hardening.sh`](./setup-hardening.sh) | Shell 脚本 | **OpenWrt 一键防多设备检测加固脚本**（自动注入出向 TTL=128、配置 NTP 局域网劫持、伪装 WAN DHCP 主机名、禁用 UPnP/LLTD 与 WAN 53 端口监听、关闭导致 TTL 穿透与内核崩溃的软/硬件流加速、锁定配置目录权限 `700`，并清理历史遗留的高频看门狗/续约定时任务） |
+| [`setup-hardening.sh`](./setup-hardening.sh) | Shell 脚本 | **OpenWrt 一键防多设备检测加固脚本**（自动注入出向 TTL=128、配置 NTP 局域网劫持、伪装 WAN DHCP 主机名、禁用 UPnP/LLTD 与 WAN 53 端口监听、关闭导致 TTL 穿透与内核崩溃的软/硬件流加速、锁定配置目录权限 `700`、修复 `procd crash loop` 永久罢工并注入 WAN 唤醒兜底，以及清理历史高频看门狗/续约定时任务） |
 | [`check-status.sh`](./check-status.sh) | Shell 脚本 | **一键状态健康自检脚本**（检查网卡、IP、DHCP 主机名伪装、拨号进程、配置目录权限、防火墙 TTL 计数、WAN 53 端口隔离、外网 DNS 与 204 放行、软/硬件流加速与定时计划） |
 | [`esurfing-watchdog.sh`](./esurfing-watchdog.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（新版客户端已自带 6 阶自愈，外部高频重启会打断原生退避并可能触发机房 35 分钟防频控。保留仅供排障参考，且**不做通道切换**，永远锁定 Channel 1） |
 | [`esurfing-renew.sh`](./esurfing-renew.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（每次执行都会 `ifdown wan` 主动断网 25s~数分钟，曾在真实环境造成 2 小时断网。仅在你**确认**线路存在租期到期踢线时手动执行一次） |
@@ -801,6 +801,41 @@ ping -c2 <学校DNS>                                # 通   ← 这个组合 = �
   # 3. 校验并重载防火墙生效
   fw4 check && /etc/init.d/firewall reload
   ```
+
+### Q9：为什么半夜学校短暂维护几分钟，早上起来路由器却一直断网、`status` 还显示 `running`？（`procd crash loop` 永久罢工陷阱）
+
+- **现象描述**：
+  路由器平时稳跑几天没问题，但某天凌晨学校机房维护断网了 5 分钟；天亮后学校网络早已恢复正常（WAN 有 IP、每小时 DHCP 续租正常），全屋却依然断网。SSH 登录检查发现：
+  - `/etc/init.d/esurfingclient status` 居然显示 `running`；
+  - 但 `ps | grep esurfingclient` **没有任何进程在跑**；
+  - `logread` 里留着一条关键日志：
+    ```text
+    daemon.info procd: Instance esurfingclient::account1 s in a crash loop 6 crashes, 23 seconds since last crash
+    ```
+- **底层根因（上游 `respawn 60 5 5` 与校园网维护时长不匹配）**：
+  1. 上游 `/etc/init.d/esurfingclient` 默认配置为 **`procd_set_param respawn 60 5 5`**——含义为：进程存活不足 **60 秒** 记为崩溃、等待 **5 秒** 后重启、**连续崩溃 5 次后永久放弃拉起**。
+  2. 当学校机房短暂断网时，`esurfingclient` 启动后重试 5 次网络错误仅耗时 **约 25~35 秒** 就会以退出码 `1` 退出；`procd` 5 秒后立刻重拉，结果在 **短短 3.5～4.5 分钟内** 就会撞满 6 次崩溃上限，触发 `crash loop` 永久停机（OpenWrt 服务状态停留在空壳 `active with no instances`）。
+  3. 之后哪怕学校 1 分钟后恢复了网络，也再没有任何机制去拉起认证进程，导致整夜断网。
+- **彻底解决办法（`setup-hardening.sh` 已内置自动化修复）**：
+  1. **解除 `procd` 有限次重试上限，并拉长重启间隔**：将 `/etc/init.d/esurfingclient` 的 `respawn 60 5 5` 改为 **`respawn 300 30 0`**（崩溃后等 30 秒再重拉防撞锁，最后一位 `0` 表示**无限次拉起、永不罢工**）：
+     ```sh
+     sed -i 's/procd_set_param respawn 60 5 5/procd_set_param respawn 300 30 0/' /etc/init.d/esurfingclient
+     /etc/init.d/esurfingclient restart
+     ```
+  2. **加装 `WAN ifup` 进程唤醒兜底（防未来 `opkg` 升级覆盖 `init.d`）**：在 `/etc/hotplug.d/iface/99-esurfing-revive` 放置极简钩子——仅当 `wan` 发生 `ifup`（如学校维护后下发 `DHCP NAK` 重连）且认证进程**彻底不存在**时才自动 `start`，进程存活时直接退出，绝不打断原生 Watchdog 自愈：
+     ```sh
+     cat << 'EOF' > /etc/hotplug.d/iface/99-esurfing-revive
+     #!/bin/sh
+     [ "$ACTION" = "ifup" ] || exit 0
+     case "$INTERFACE" in wan*) ;; *) exit 0 ;; esac
+     [ -x /etc/init.d/esurfingclient ] || exit 0
+     /etc/init.d/esurfingclient enabled || exit 0
+     pgrep -f 'esurfingclient --role auth' >/dev/null 2>&1 && exit 0
+     logger -t esurfing-revive "WAN ifup 时发现认证进程已退出(可能因 procd crash loop)，自动拉起"
+     /etc/init.d/esurfingclient start >/dev/null 2>&1 &
+     EOF
+     chmod 755 /etc/hotplug.d/iface/99-esurfing-revive
+     ```
 
 ---
 

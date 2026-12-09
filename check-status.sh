@@ -95,6 +95,10 @@ if [ -n "$ESURFING_PID" ]; then
     pass "esurfingclient 进程正在运行 (PID: $ESURFING_PID)"
 else
     fail "esurfingclient 未运行，请检查 /etc/init.d/esurfingclient start"
+    if logread 2>/dev/null | grep -q "esurfingclient.*crash loop"; then
+        fail "  检测到 procd crash loop 永久罢工记录！(学校断网超 3.5 分钟易触发上游 respawn 60 5 5 上限)"
+        fail "  修复建议：运行 setup-hardening.sh 将 respawn 改为 300 30 0 并部署 99-esurfing-revive 钩子"
+    fi
 fi
 
 # 检查配置文件路径与权限 (兼容新版 /etc/esurfingclient 与旧版 /etc/config)
@@ -337,6 +341,23 @@ if echo "$CRON_JOB" | grep -qE "find /tmp/log/esurfing|/var/log/esurfing.*-name|
     fi
 else
     warn "Crontab 中未找到历史日志清理任务，建议运行 setup-hardening.sh 注入"
+fi
+
+# 检查 procd respawn 配置与 WAN ifup 唤醒兜底，防夜间短时断网触发 crash loop 永久罢工
+if [ -f /etc/init.d/esurfingclient ]; then
+    RESPAWN_LINE=$(grep 'procd_set_param respawn' /etc/init.d/esurfingclient 2>/dev/null | head -n1)
+    if echo "$RESPAWN_LINE" | grep -qE 'respawn[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+0([[:space:]]|$)'; then
+        pass "procd 无限重生参数已加固 ($(echo "$RESPAWN_LINE" | sed 's/^[[:space:]]*//'))"
+    elif [ -n "$RESPAWN_LINE" ]; then
+        warn "检测到有限次 procd respawn ($(echo "$RESPAWN_LINE" | sed 's/^[[:space:]]*//'))！"
+        warn "  学校夜间维护断网超过 ~3.5 分钟会触发 procd crash loop 永久停机，建议运行 setup-hardening.sh 改为 300 30 0"
+    fi
+fi
+
+if [ -x /etc/hotplug.d/iface/99-esurfing-revive ]; then
+    pass "WAN ifup 进程唤醒兜底钩子已就绪 (/etc/hotplug.d/iface/99-esurfing-revive)"
+else
+    warn "未安装 WAN ifup 唤醒兜底钩子 (/etc/hotplug.d/iface/99-esurfing-revive)，建议运行 setup-hardening.sh 补齐"
 fi
 
 echo ""
