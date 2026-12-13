@@ -128,6 +128,10 @@ if [ -f "$LOG_FILE" ]; then
         echo "  | $line"
     done
     echo "  -------------------------"
+    if tail -n 5 "$LOG_FILE" | grep -q "已暂停自动重试"; then
+        fail "认证进程虽存活但已进入「暂停自动重试」挂起状态！(多为 DHCP 换 IP 后内存锁死旧 last_location 触发 102/13001000)"
+        fail "  修复建议：执行 /etc/init.d/esurfingclient restart 清空旧 IP 缓存，并运行 setup-hardening.sh 部署换 IP 自动重启钩子"
+    fi
 else
     warn "未找到运行日志 $LOG_FILE (若刚启动或未开调试日志可忽略)"
 fi
@@ -355,9 +359,13 @@ if [ -f /etc/init.d/esurfingclient ]; then
 fi
 
 if [ -x /etc/hotplug.d/iface/99-esurfing-revive ]; then
-    pass "WAN ifup 进程唤醒兜底钩子已就绪 (/etc/hotplug.d/iface/99-esurfing-revive)"
+    if grep -q "esurfing_last_wan_ip" /etc/hotplug.d/iface/99-esurfing-revive 2>/dev/null; then
+        pass "WAN 唤醒与换 IP 清缓存兜底钩子已就绪 (/etc/hotplug.d/iface/99-esurfing-revive)"
+    else
+        warn "99-esurfing-revive 为旧版 (缺少 DHCP 换 IP 自动清 last_location 缓存能力)，建议运行 setup-hardening.sh 升级"
+    fi
 else
-    warn "未安装 WAN ifup 唤醒兜底钩子 (/etc/hotplug.d/iface/99-esurfing-revive)，建议运行 setup-hardening.sh 补齐"
+    warn "未安装 WAN 唤醒与换 IP 兜底钩子 (/etc/hotplug.d/iface/99-esurfing-revive)，建议运行 setup-hardening.sh 补齐"
 fi
 
 echo ""

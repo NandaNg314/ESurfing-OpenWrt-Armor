@@ -837,6 +837,23 @@ ping -c2 <学校DNS>                                # 通   ← 这个组合 = �
      chmod 755 /etc/hotplug.d/iface/99-esurfing-revive
      ```
 
+### Q10：账号密码明明没错、刚还正常上网，为什么突然报 `Error-Code: 102, Sub-Error: 13001000` 并永久「暂停自动重试」？
+
+- **现象描述**：
+  账号未欠费、密码未改，甚至几分钟前还刚刚认证上线；但学校 DHCP 发了一次 `DHCP NAK` 把 WAN 口换了个新 IP 后，认证日志突然报错并永久挂起：
+  ```text
+  [ERROR] [DialerClient.c:313] 配置 1 认证失败: 认证请求被拒绝, 请确认账号密码是否正确、账号是否欠费 (Error-Code: 102, Sub-Error: 13001000, 分类: 需人工处理)
+  [WARN]  [DialerClient.c:334] 这类错误需要人工处理, 已暂停自动重试; 改好配置并保存(会重启)或退出程序后才会继续
+  ```
+  此时 `ps` 里认证进程仍活着，但不会再自动重连；手动执行一次 `/etc/init.d/esurfingclient restart` 后 3 秒内立刻认证成功。
+- **底层根因（上游 `v2.3.2-r1` `DialerLocation.c` 换 IP 缓存锁死 Bug）**：
+  1. 上游 `DialerLocation.c` 在首次学到认证跳转 URL（如 `http://enet.10000.gd.cn:10001/?wlanuserip=10.x.x.20&...`）后会设置 `last_location_lock = true`，此后只要 `last_location` 非空就**不再重新抓取新的 302 跳转地址**；
+  2. 当学校 DHCP 触发 `DHCP NAK` 给 WAN 口分配了新 IP（如 `.20 → .22`）时，存活中的进程继续用内存里过期的旧 `wlanuserip` 发起登录，被电信服务端拒绝并回 `102 / 13001000`；
+  3. 客户端将该错误码归为 `AUTH_ERROR_FATAL`（需人工处理），进入无限期等待不再重试。
+- **彻底解决办法（`setup-hardening.sh` 已内置升级版 `99-esurfing-revive`）**：
+  - 在等待上游合并 PR #51（「DHCP 重连刷跳转」）发新版之前，运行新版 [`setup-hardening.sh`](./setup-hardening.sh) 升级 `/etc/hotplug.d/iface/99-esurfing-revive`；
+  - 该钩子会在 `/tmp/esurfing_last_wan_ip` 记录当前 WAN IPv4：**平时每小时正常续租（IP 不变）完全零动作**；**仅当 WAN IP 真实变更时**才自动执行一次 `/etc/init.d/esurfingclient restart` 清空内存里锁死的旧 `last_location`，3 秒无缝用新 IP 上线。
+
 ---
 
 ## 🙏 致谢与参考开源项目 (Acknowledgements)
