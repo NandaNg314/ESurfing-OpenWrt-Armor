@@ -246,6 +246,7 @@ cat << 'EOF' > /etc/hotplug.d/iface/99-esurfing-revive
 # 1. WAN ifup/ifupdate 时若认证进程已退出 (如 procd crash loop)，自动拉起
 # 2. 若学校 DHCP NAK 导致 WAN IPv4 发生真实变化，重启一次认证服务清空上游 v2.3.x
 #    内存锁死的旧 last_location (wlanuserip)，防止拿旧 IP 登录触发 102/13001000 永久挂起
+# 3. 状态文件存放于 root 独占 700 目录 (/var/run/esurfing-revive)，杜绝 /tmp symlink 风险
 # 平时每小时正常 DHCP 续租 (IP 未变化且进程存活) 直接退出，零干扰。
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
 case "$INTERFACE" in wan*) ;; *) exit 0 ;; esac
@@ -256,8 +257,11 @@ WAN_DEV=$(uci -q get network.wan.device 2>/dev/null || uci -q get network.wan.if
 CUR_IP=$(ip -4 addr show dev "$WAN_DEV" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
 [ -n "$CUR_IP" ] || exit 0
 
-STATE_FILE="/tmp/esurfing_last_wan_ip"
-LOCK_FILE="/tmp/esurfing_revive.ts"
+STATE_DIR="/var/run/esurfing-revive"
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR"
+STATE_FILE="$STATE_DIR/last_wan_ip"
+LOCK_FILE="$STATE_DIR/revive.ts"
 OLD_IP=""
 [ -f "$STATE_FILE" ] && OLD_IP=$(cat "$STATE_FILE" 2>/dev/null || echo "")
 
@@ -289,10 +293,13 @@ logger -t esurfing-revive "检测到 WAN IP 变更 ($OLD_IP -> $CUR_IP)，重启
 EOF
 chmod 755 /etc/hotplug.d/iface/99-esurfing-revive
 
-# 预记录当前 WAN IP，防止下次正常 DHCP 续租被误判为首次变更
+# 预记录当前 WAN IP 至 root 独占目录，并清理旧版 /tmp 残留文件
+mkdir -p /var/run/esurfing-revive
+chmod 700 /var/run/esurfing-revive
 CUR_WAN_DEV=$(uci -q get network.wan.device 2>/dev/null || uci -q get network.wan.ifname 2>/dev/null || echo "wan")
 CUR_WAN_IP=$(ip -4 addr show dev "$CUR_WAN_DEV" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
-[ -n "$CUR_WAN_IP" ] && echo "$CUR_WAN_IP" > /tmp/esurfing_last_wan_ip
+[ -n "$CUR_WAN_IP" ] && echo "$CUR_WAN_IP" > /var/run/esurfing-revive/last_wan_ip
+rm -f /tmp/esurfing_last_wan_ip /tmp/esurfing_revive.ts 2>/dev/null || true
 info "-> 已部署 WAN 进程唤醒与换 IP 清缓存兜底钩子 (/etc/hotplug.d/iface/99-esurfing-revive)"
 
 # 8. 校验并重载防火墙使规则生效（reload 尽量减少对现有连接的抖动）

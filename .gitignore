@@ -16,5 +16,7 @@ esurfingclient
 *.key
 *.pem
 
-# Local operations notes (contains real IPs, credentials, deployment state)
+# Local operations notes & private AI handoff (contains real IPs, deployment state)
 LOCAL-NOTES.md
+handoff.md
+HANDOFF.md

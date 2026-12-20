@@ -292,8 +292,9 @@ echo ""
 # 5. 检查自愈机制与定时维护计划
 info "5. 检查守护自愈架构与定时维护计划..."
 
-# 检测客户端版本 (v2.2.1+ 已自带原生 Watchdog 线程与 6 阶快速退避)
-CLIENT_VER=$(opkg list-installed 2>/dev/null | grep -E "^esurfingclient " | awk '{print $3}' || true)
+# 检测客户端版本 (兼容 OpenWrt 25.x apk 与传统 opkg; v2.2.1+ 已自带原生 Watchdog 与 6 阶快速退避)
+CLIENT_VER=$(apk list -I esurfingclient 2>/dev/null | sed -n "s/^esurfingclient-\([^ ]*\).*/\1/p" | head -n1 || true)
+[ -n "$CLIENT_VER" ] || CLIENT_VER=$(opkg list-installed 2>/dev/null | grep -E "^esurfingclient " | awk '{print $3}' || true)
 [ -n "$CLIENT_VER" ] || CLIENT_VER=$(/usr/bin/esurfingclient --version 2>&1 | grep -oE "v?[0-9]+\.[0-9]+\.[0-9]+(-r[0-9]+)?" | head -n1 || echo "未知")
 
 if echo "$CLIENT_VER" | grep -qE "2\.2\.[1-9]|2\.[3-9]\."; then
@@ -359,7 +360,7 @@ if [ -f /etc/init.d/esurfingclient ]; then
 fi
 
 if [ -x /etc/hotplug.d/iface/99-esurfing-revive ]; then
-    if grep -q "esurfing_last_wan_ip" /etc/hotplug.d/iface/99-esurfing-revive 2>/dev/null; then
+    if grep -qE "last_wan_ip|esurfing-revive/last_wan_ip" /etc/hotplug.d/iface/99-esurfing-revive 2>/dev/null; then
         pass "WAN 唤醒与换 IP 清缓存兜底钩子已就绪 (/etc/hotplug.d/iface/99-esurfing-revive)"
     else
         warn "99-esurfing-revive 为旧版 (缺少 DHCP 换 IP 自动清 last_location 缓存能力)，建议运行 setup-hardening.sh 升级"

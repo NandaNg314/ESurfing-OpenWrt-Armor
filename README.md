@@ -86,6 +86,7 @@
 | [`40-ttl-mangle.nft`](./40-ttl-mangle.nft) | nftables 规则 | OpenWrt 23.05+ (fw4) 原生出向流量锁定 TTL/HopLimit=128（匹配 Windows 通道）规则片段 |
 | [`esurfingclient.example.json`](./esurfingclient.example.json) | 配置模板 | 天翼校园客户端脱敏配置文件模板（严格限制为 `chmod 600`，内置 Windows 客户端 Channel 1 通道参数） |
 | [`README.md`](./README.md) | 文档 | 完整通用部署指南、架构原理与深度故障避坑图谱 |
+| [`AGENTS.md`](./AGENTS.md) | AI 运维指南 | **写给 AI 编程/运维助手的维护与排障手册**（含 8 条不可违背红线、一条命令快速定位断网原因的决策树、升级/验证规范，防止模型改错方向） |
 | [`.gitignore`](./.gitignore) | 配置文件 | 忽略临时文件、运行日志、明文密码凭据及系统缓存，杜绝敏感信息误提交 |
 | [`LICENSE`](./LICENSE) | 许可证 | 宽松且规范的 **MIT License** 开源许可证 |
 
@@ -542,11 +543,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://connect.rom.miui.com/generate_20
 | 观测项 | 实测结果 | 说明 |
 | --- | --- | --- |
 | WAN 侧协议 | **DHCP** | 租期 `7200` 秒（2 小时） |
-| DHCP 续期 | **每小时自动续期一次** | `udhcpc: lease of 10.77.99.59 obtained ... lease time 7200`，连续多日未出现过期 |
+| DHCP 续期 | **每小时自动续期一次** | `udhcpc: lease of 10.x.x.x obtained ... lease time 7200`，连续多日未出现过期 |
 | 认证会话持续 | **连续 24 小时以上** | `11-12 05:31 已认证登录` → `11-13 05:30` 仍在线，没有到期迹象 |
-| 「48 小时被踢」记录 | **从未观察到** | 全部历史日志中不存在 |
+| 「48 小时被踢」实测表现 | **部分线路约每 47h55m 午夜踢线一次，但原生 12 秒无感自愈** | 2026-12-16~12-20 连续观测：`12-16 00:03` → `12-17 23:58` → `12-19 23:53` 触发 302「需要认证」，`v2.3.2-r1` 进程未重启、原地登出并在 **12~13 秒内自动重认上线** |
 
-**结论**：至少在该线路上，WAN 层由 DHCP 自动续期全权兜底，认证会话也没有 48 小时到期行为。「每天主动断网重置」属于**用确定的小损失，去对冲一个并不存在的风险**。
+**结论**：WAN 层由 DHCP 自动续期全权兜底；即便线路存在约 48 小时的机房例行踢线，`v2.3.x` 原生 Watchdog 也能在十余秒内无缝重认，**绝不需要每天 05:30 主动 `ifdown wan` 断网重拨**。后者会带来数分钟的物理链路重协商风险，是净负担。
 
 #### 二、真实故障复盘：每天 05:30 的主动断网本身成了最大的断网源
 
@@ -852,7 +853,7 @@ ping -c2 <学校DNS>                                # 通   ← 这个组合 = �
   3. 客户端将该错误码归为 `AUTH_ERROR_FATAL`（需人工处理），进入无限期等待不再重试。
 - **彻底解决办法（`setup-hardening.sh` 已内置升级版 `99-esurfing-revive`）**：
   - 在等待上游合并 PR #51（「DHCP 重连刷跳转」）发新版之前，运行新版 [`setup-hardening.sh`](./setup-hardening.sh) 升级 `/etc/hotplug.d/iface/99-esurfing-revive`；
-  - 该钩子会在 `/tmp/esurfing_last_wan_ip` 记录当前 WAN IPv4：**平时每小时正常续租（IP 不变）完全零动作**；**仅当 WAN IP 真实变更时**才自动执行一次 `/etc/init.d/esurfingclient restart` 清空内存里锁死的旧 `last_location`，3 秒无缝用新 IP 上线。
+  - 该钩子会在 root 独占 `700` 目录 `/var/run/esurfing-revive/last_wan_ip` 记录当前 WAN IPv4：**平时每小时正常续租（IP 不变）完全零动作**；**仅当 WAN IP 真实变更时**才自动执行一次 `/etc/init.d/esurfingclient restart` 清空内存里锁死的旧 `last_location`，3 秒无缝用新 IP 上线。
 
 ---
 
