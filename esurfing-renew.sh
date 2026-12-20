@@ -64,24 +64,6 @@ is_online() {
     return 1
 }
 
-# 切换认证通道: 优先 jq 原子写入，无 jq 时用 sed。
-# BusyBox sed 不支持 0,/re/ 地址范围，且要求冒号后有一个空格，
-# 因此分两步替换字符串写法与数字写法，兼容 "ios" 与 3 两种通道配置
-switch_channel() {
-    target_chn="$1"
-    if command -v jq >/dev/null 2>&1; then
-        if jq ".accounts[0].channel = $target_chn" "$CONFIG_FILE" > /tmp/cfg.tmp 2>/dev/null; then
-            mv /tmp/cfg.tmp "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
-            return 0
-        fi
-        rm -f /tmp/cfg.tmp
-        logger -t esurfing-renew "通道切换失败 (jq 解析配置出错)，保持原通道"
-        return 1
-    fi
-    sed -i 's/"channel"[[:space:]]*:[[:space:]]*"[^"]*"/"channel": '"$target_chn"'/' "$CONFIG_FILE"
-    sed -i 's/"channel"[[:space:]]*:[[:space:]]*[0-9][0-9]*/"channel": '"$target_chn"'/' "$CONFIG_FILE"
-}
-
 logger -t esurfing-renew "开始执行清晨 05:30 租期无感刷新..."
 
 # 1. 停止当前服务并主动释放旧会话
@@ -127,11 +109,7 @@ if ! wan_ready; then
 fi
 logger -t esurfing-renew "WAN 已就绪 (等待 ${wan_wait} 秒)"
 
-# 3. 严格锁定并确保以主通道 (Channel 1, Windows 客户端通道) 发起握手
-# 惠州学院校园网办理天翼校园宽带一人一号后，只放行 Windows 原生通道 (Channel 1)，
-# 切勿擅自切为 iOS (Channel 4) 或 macOS (Channel 5)，否则会直接触发机房鉴权失败与死锁
-switch_channel 1
-
+# 3. 保持用户当前配置的认证通道，直接拉起服务
 /etc/init.d/esurfingclient start >/dev/null 2>&1
 
 # 3.1 校验认证实例是否真的起来了。
@@ -162,4 +140,4 @@ while [ $retries -lt 12 ]; do
     retries=$((retries + 1))
 done
 
-logger -t esurfing-renew "警告: 刷新 60 秒后尚未放行，保持 Channel 1 待主程序原生 Watchdog 持续自愈。"
+logger -t esurfing-renew "警告: 刷新 60 秒后尚未放行，待主程序原生 Watchdog 持续自愈。"

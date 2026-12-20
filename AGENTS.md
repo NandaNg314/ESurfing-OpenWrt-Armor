@@ -20,27 +20,25 @@
 
 ---
 
-## 2. 八条不可违背的维护红线（AI 最容易踩的坑）
+## 2. 七条不可违背的维护红线（AI 最容易踩的坑）
 
 在给出方案或操作路由器之前，**必须逐条遵守以下硬约束**：
 
 1. **严禁挂载 `esurfing-watchdog.sh` 或 `esurfing-renew.sh` 定时任务**
    - `v2.3.x` 已内置单调钟 Watchdog 与 6 阶自愈；高频外部强杀会打断原生退避，并触发「60 秒登录 2 次 → 休眠 35 分钟」的防锁号频控。
    - `esurfing-renew.sh` 每次都会 `ifdown wan` 主动断网，曾因交换机端口重协商耗时 3 分半导致认证进程无网自杀（退出码 `0` 不被 `procd` 重生）而断网 2 小时。实测即使线路存在约 48 小时例行踢线，原生 Watchdog 也能在 **12~13 秒内原地无感重认**，无需定时重拨。
-2. **严禁切换认证通道到 iOS (`4`) 或 macOS (`5`)**
-   - 绝大多数广东高校 BRAS 只放行 Windows 原生客户端通道（`channel: 1`，UA `CCTP/WinSVR5/1068`）。遇到认证失败切通道会导致鉴权死锁、连续崩溃甚至封号。
-3. **严禁开启软件流加速或硬件流加速（含 Turbo ACC）**
+2. **严禁开启软件流加速或硬件流加速（含 Turbo ACC）**
    - `flow_offloading_hw=1` 会导致 MT7621 等机型 Wi-Fi 高并发 PPE 崩溃内核 Panic 硬重启，并绕过防火墙。
    - **`flow_offloading=1`（软件流加速）同样不可开**：OpenWrt 23.05 `fw4` 的 `flowtable` 挂在 `ingress` 层，会让已建立的 TCP/UDP 转发流直接跳过 `postrouting`，**实测导致约 95% 出向数据包穿透 TTL 伪装**。
-4. **严禁保留上游 `init.d` 默认的 `procd_set_param respawn 60 5 5`**
+3. **严禁保留上游 `init.d` 默认的 `procd_set_param respawn 60 5 5`**
    - 学校夜间维护断网超过 ~3.5 分钟时，`esurfingclient` 会连续退出 6 次，触发 `procd crash loop` **永久放弃拉起**（`status` 显示 `running` 但无任何进程）。必须加固为 **`respawn 300 30 0`**（30 秒退避、无限次拉起），并配合 `/etc/hotplug.d/iface/99-esurfing-revive`；**每次 `opkg`/`apk` 升级主程序后必须重跑 `setup-hardening.sh`**（包升级会覆盖 `init.d`）。
-5. **严禁把 `ESurfingClient.json` 里的 `mark` 当备注名填写**
+4. **严禁把 `ESurfingClient.json` 里的 `mark` 当备注名填写**
    - `mark` 仅用于 mwan3 多拨（主程序按十六进制解析）；单拨场景**必须留空 `""`**。
-6. **严禁仅靠 `chmod 600 ESurfingClient.json` 保护密码**
+5. **严禁仅靠 `chmod 600 ESurfingClient.json` 保护密码**
    - 上游 `Config.c` 每次启动/写回配置会用默认权限重建文件（变回 `644`），必须将配置父目录（`/etc/esurfingclient`）设为 **`chmod 700`**。
-7. **严禁在 `noresolv='1'`（SmartDNS / AdGuard Home / mosdns 接管全部 DNS）时漏配学校 DNS 上游**
+6. **严禁在 `noresolv='1'`（SmartDNS / AdGuard Home / mosdns 接管全部 DNS）时漏配学校 DNS 上游**
    - 未认证状态下校园网只放行 DHCP 下发的学校 DNS；漏配会导致浏览器 Portal 跳转与校内域名死锁。
-8. **严禁在未确认根因前盲目重启路由器、重启 Wi-Fi 或连续 `esurfingclient restart`**
+7. **严禁在未确认根因前盲目重启路由器、重启 Wi-Fi 或连续 `esurfingclient restart`**
    - 电信 BRAS 对会话有 **30~60 秒注销冷却期**，短时间内连续重启只会把重试退避拉长或撞上频控。
    - 优先通过只读命令拿完整日志再动手；改防火墙优先 `fw4 check && /etc/init.d/firewall reload`，避免打断用户的 Wi-Fi 连接。
 
@@ -90,7 +88,7 @@ nslookup www.baidu.com 127.0.0.1 2>&1 | head -n 6
 
 ### 模式 C：网关 `GW` 通，但 `223.5.5.5`、4 路 `probe_hosts` 与认证服务器 `14.146.227.141:7001` 全报 `curl 28`（超时）或 `curl 7`（连不上），且无 302 跳转
 - **根因**：**学校机房或电信出口正在维护/拥塞/中断**（常见于 00:00~02:00 跨零点时段），不是路由器故障。
-- **处理**：确认 `respawn 300 30 0` 已生效即可**静等出口恢复自愈**（恢复后通常 3~30 秒自动上线）。**严禁**乱改配置、切换通道或折腾防火墙。
+- **处理**：确认 `respawn 300 30 0` 已生效即可**静等出口恢复自愈**（恢复后通常 3~30 秒自动上线）。**严禁**乱改配置或折腾防火墙。
 - **补充检查**：若 `14.146.227.141:7001` 长期不通但其他节点（如 `121.8.177.212:7001`）能通，检查上游 [BadGhost520/ESurfingClient-CVersion Releases](https://github.com/BadGhost520/ESurfingClient-CVersion/releases) 是否发布了切换节点或合并 PR #51 的新版本。
 
 ### 模式 D：`GW` 通、`223.5.5.5` 不通、`generate_204` 返回 `302 Location: http://enet.10000.gd.cn:10001/...`

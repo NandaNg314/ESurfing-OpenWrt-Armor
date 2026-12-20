@@ -7,8 +7,7 @@
 #               高频外部重启会打断原生自愈，并可能触发机房 35 分钟防频控休眠。
 #               本脚本仅供手动排障或极低频场景使用，请勿挂 2~5 分钟 cron。
 #
-# 【通道策略】永远只用 Channel 1 (Windows 原生通道)。国内多数高校机房只放行
-#             该通道，切 iOS/macOS 会触发鉴权死锁，故本脚本不做任何通道切换。
+# 【通道策略】保持用户当前在配置文件中设置的认证通道，不做自动切换。
 # ==============================================================================
 
 FAIL_RECORD="/tmp/esurfing_watchdog_fails"
@@ -150,38 +149,7 @@ else
     logger -t esurfing-watchdog "检测到外网不可达 (连续 $FAILS 次, 当前通道: $CURRENT_CHN)"
 fi
 
-# 安全切换配置通道函数
-# 优先 jq 原子写入 (遇到任何异常就放弃当前轮, 不清空配置文件)
-# 无 jq 时用 sed 精确替换第一处 "channel" 的值, 兼容 3 / "3" / "ios" 等写法
-switch_channel() {
-    target_chn="$1"
-    if command -v jq >/dev/null 2>&1; then
-        if jq ".accounts[0].channel = $target_chn" "$CONFIG_FILE" > /tmp/esurfing_cfg.tmp 2>/dev/null; then
-            mv /tmp/esurfing_cfg.tmp "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
-            return 0
-        fi
-        rm -f /tmp/esurfing_cfg.tmp
-        logger -t esurfing-watchdog "通道切换失败 (jq 解析配置出错)，保持原通道"
-        return 1
-    fi
-
-    # BusyBox sed 不支持 0,/re/ 地址范围 (会静默不生效)，
-    # 因此分两步替换: 先处理字符串写法 "ios"，再处理数字写法 3
-    sed -i 's/"channel"[[:space:]]*:[[:space:]]*"[^"]*"/"channel": '"$target_chn"'/' "$CONFIG_FILE"
-    sed -i 's/"channel"[[:space:]]*:[[:space:]]*[0-9][0-9]*/"channel": '"$target_chn"'/' "$CONFIG_FILE"
-}
-
-# 6. 阶梯式自愈: 只重启服务, 永不切换通道
-#
-# 【重要】国内大多数高校机房(如广东电信一人一号)只放行 Windows 原生通道(Channel 1)。
-# 切到 iOS(4) / macOS(5) 会被直接判定鉴权失败并进入死锁, 使原本"重启即可恢复"
-# 的故障变成"必须人工介入"。因此这里所有阶段统一只做 restart。
-# 若历史版本已把通道改坏, 先强制纠回 Channel 1 再重启。
-if [ "$CURRENT_CHN" != "1" ]; then
-    logger -t esurfing-watchdog "检测到通道为 $CURRENT_CHN (非 1), 强制纠回 Channel 1..."
-    switch_channel 1 && CURRENT_CHN=1
-fi
-
+# 6. 阶梯式自愈: 只重启服务，保持用户当前配置的认证通道不做篡改
 # 重启后校验实例是否真的起来: procd 对退出码 0 不会重生,
 # 只看 restart 返回值会把"假成功"当成已恢复。
 heal_restart() {
@@ -204,13 +172,13 @@ heal_restart() {
 
 case $FAILS in
     1|2|3)
-        logger -t esurfing-watchdog "阶段 $FAILS 自愈: 重启认证服务 (连续失败 $FAILS 次, 通道 1)..."
+        logger -t esurfing-watchdog "阶段 $FAILS 自愈: 重启认证服务 (连续失败 $FAILS 次, 当前通道: $CURRENT_CHN)..."
         heal_restart
         ;;
     *)
         # 连续失败 4 次以上: 大概率是学校断电/光纤中断/欠费, 降频保底重试
         if [ $((FAILS % 3)) -eq 0 ]; then
-            logger -t esurfing-watchdog "阶段 4 保底重试 (连续失败 $FAILS 次, 通道 1): 重新唤醒认证服务..."
+            logger -t esurfing-watchdog "阶段 4 保底重试 (连续失败 $FAILS 次, 当前通道: $CURRENT_CHN): 重新唤醒认证服务..."
             heal_restart
         fi
         ;;

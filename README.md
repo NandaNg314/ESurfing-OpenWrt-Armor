@@ -80,13 +80,13 @@
 | :--- | :--- | :--- |
 | [`setup-hardening.sh`](./setup-hardening.sh) | Shell 脚本 | **OpenWrt 一键防多设备检测加固脚本**（自动注入出向 TTL=128、配置 NTP 局域网劫持、伪装 WAN DHCP 主机名、禁用 UPnP/LLTD 与 WAN 53 端口监听、关闭导致 TTL 穿透与内核崩溃的软/硬件流加速、锁定配置目录权限 `700`、修复 `procd crash loop` 永久罢工并注入 WAN 唤醒兜底，以及清理历史高频看门狗/续约定时任务） |
 | [`check-status.sh`](./check-status.sh) | Shell 脚本 | **一键状态健康自检脚本**（检查网卡、IP、DHCP 主机名伪装、拨号进程、配置目录权限、防火墙 TTL 计数、WAN 53 端口隔离、外网 DNS 与 204 放行、软/硬件流加速与定时计划） |
-| [`esurfing-watchdog.sh`](./esurfing-watchdog.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（新版客户端已自带 6 阶自愈，外部高频重启会打断原生退避并可能触发机房 35 分钟防频控。保留仅供排障参考，且**不做通道切换**，永远锁定 Channel 1） |
+| [`esurfing-watchdog.sh`](./esurfing-watchdog.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（新版客户端已自带 6 阶自愈，外部高频重启会打断原生退避并可能触发机房 35 分钟防频控。保留仅供排障参考，不改写用户配置的认证通道） |
 | [`esurfing-renew.sh`](./esurfing-renew.sh) | Shell 脚本 | ⚠️ **不推荐使用，勿挂 cron**（每次执行都会 `ifdown wan` 主动断网 25s~数分钟，曾在真实环境造成 2 小时断网。仅在你**确认**线路存在租期到期踢线时手动执行一次） |
 | [`sync-school-dns.sh`](./sync-school-dns.sh) | Shell 脚本 | **学校 DNS 自动同步**（把校园网 DHCP 下发的学校 DNS 自动同步为 smartdns 上游，防止 DNS 软件导致「认证↔DNS」死锁，IP 不变时零开销） |
 | [`40-ttl-mangle.nft`](./40-ttl-mangle.nft) | nftables 规则 | OpenWrt 23.05+ (fw4) 原生出向流量锁定 TTL/HopLimit=128（匹配 Windows 通道）规则片段 |
 | [`esurfingclient.example.json`](./esurfingclient.example.json) | 配置模板 | 天翼校园客户端脱敏配置文件模板（严格限制为 `chmod 600`，内置 Windows 客户端 Channel 1 通道参数） |
 | [`README.md`](./README.md) | 文档 | 完整通用部署指南、架构原理与深度故障避坑图谱 |
-| [`AGENTS.md`](./AGENTS.md) | AI 运维指南 | **写给 AI 编程/运维助手的维护与排障手册**（含 8 条不可违背红线、一条命令快速定位断网原因的决策树、升级/验证规范，防止模型改错方向） |
+| [`AGENTS.md`](./AGENTS.md) | AI 运维指南 | **写给 AI 编程/运维助手的维护与排障手册**（含 7 条不可违背红线、一条命令快速定位断网原因的决策树、升级/验证规范，防止模型改错方向） |
 | [`.gitignore`](./.gitignore) | 配置文件 | 忽略临时文件、运行日志、明文密码凭据及系统缓存，杜绝敏感信息误提交 |
 | [`LICENSE`](./LICENSE) | 许可证 | 宽松且规范的 **MIT License** 开源许可证 |
 
@@ -532,7 +532,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://connect.rom.miui.com/generate_20
   4. **物理/IPv6 MAC 泄漏** -> 克隆电脑网卡 MAC，若校园网无公网 IPv6 建议在 WAN 口禁用 IPv6（防止 Link-Local 暴露路由器原厂 OUI）。  
   在此加固下，运营商机房 DPI 探针只能看到一台特征纯净的标准 Windows 终端。
 
-### Q6：需要每天主动重置会话吗？「48 小时租期」还成立吗？为什么严禁盲目切通道？
+### Q6：需要每天主动重置会话吗？「48 小时租期」还成立吗？外部看门狗还要挂吗？
 
 > **⚠️ 2026-11-13 重要更新**：本节原「清晨 05:30 主动 ifdown wan 重置会话」的建议**已作废并默认停用**。下面是完整的实测复盘。
 
@@ -598,13 +598,7 @@ esurfing-renew: 清晨会话刷新成功，已放行上网！(用时 5 秒)
 
 出现 `警告: ifup 后等待 180 秒 WAN 仍未就绪` 或 `错误: start 后 10 秒内仍未出现认证实例` 时，说明本次刷新失败，请检查 WAN 物理链路与 `/etc/init.d/esurfingclient status`。
 
-#### 四、切勿盲目进行"多通道热备"（仍然有效的致命避坑）
-
-- 部分脚本或用户在遇到断网或重试失败时，喜欢把配置切到 `Channel 4 (iOS)` 或 `Channel 5 (macOS)`；
-- **真实高校机房大坑**：国内绝大多数高校（如广东电信一人一号高校）在 BRAS/AC 端口上**锁定了只允许 Windows 原生客户端通道（Channel 1，UA: CCTP/WinSVR5/1068）**。一旦切为 iOS/macOS 通道，机房直接返回鉴权失败或拒绝响应；
-- 连续失败会让进程在 60 秒内退出超过 5 次，触发 `procd` 的崩溃保护（停止拉起实例，变成 `active with no instances`），**导致全屋整天彻底断网**。
-
-#### 五、关于外部看门狗 `esurfing-watchdog.sh` 的现状
+#### 四、关于外部看门狗 `esurfing-watchdog.sh` 的现状
 
 - 在旧版（v2.1.5）客户端下，断网后指数退避较长，外部看门狗每 2 分钟强制重启来打破死等；
 - **在 v2.2.1+ / v2.3.1+ 最新版下，强烈建议不要挂载高频外挂看门狗**：新版已内置单调钟 Watchdog 线程与 6 阶快速自愈，外部频繁杀进程会打断原生的 61 秒自愈，甚至触发 `60 秒内登录 2 次即休眠 35 分钟` 的防锁风控。日常守护交给原生状态机 + procd 即可。
